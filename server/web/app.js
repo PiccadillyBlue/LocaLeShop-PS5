@@ -851,7 +851,18 @@ document.addEventListener("keydown", function (e) {
       active.tagName === "TEXTAREA" ||
       active.tagName === "SELECT")
   ) {
-    if (e.key === "Escape") active.blur();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      active.blur();
+    } else if (
+      (e.key === "Enter" || e.keyCode === 13) &&
+      active.tagName === "INPUT"
+    ) {
+      /* On PS5 WebKit, pressing R2 ("Done") fires Enter — keep the typed value and dismiss OSK without reloading */
+      e.preventDefault();
+      e.stopPropagation();
+      active.blur();
+    }
     return;
   }
   if (e.key === "Escape" || e.key === "Backspace") {
@@ -1106,8 +1117,7 @@ for (var c = 0; c < closeNodes.length; c++) {
   })(closeNodes[c]);
 }
 
-$("settingsForm").addEventListener("submit", function (e) {
-  e.preventDefault();
+function saveSettings() {
   var payload;
   if (state.mode === "ps5-standalone") {
     // If the user typed a share in the Add form without clicking Add, include it!
@@ -1169,7 +1179,9 @@ $("settingsForm").addEventListener("submit", function (e) {
     .catch(function (err) {
       showToast("Failed to save settings: " + err.message, "err");
     });
-});
+}
+
+$("saveSettingsBtn").addEventListener("click", saveSettings);
 
 // ---- Boot ----
 detectInitialTvMode();

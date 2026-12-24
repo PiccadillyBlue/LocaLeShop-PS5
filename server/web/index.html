@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LocaLeShop — PlayStation 5</title>
-  <link rel="stylesheet" href="/styles.css?v=2.1.1" />
+  <link rel="stylesheet" href="/styles.css?v=2.1.2" />
 </head>
 <body>
   <div class="bg-glow"></div>
@@ -25,7 +25,7 @@
         </svg>
       </div>
       <div>
-        <h1>LocaLeShop <span class="badge-ps5">PS5</span> <span class="badge-ver" id="appVersionBadge">v2.1.1</span></h1>
+        <h1>LocaLeShop <span class="badge-ps5">PS5</span> <span class="badge-ver" id="appVersionBadge">v2.1.2</span></h1>
         <p class="subtitle" id="serverUrlLabel">Local Network PKG Stream Installer</p>
       </div>
     </div>
@@ -74,7 +74,7 @@
       </div>
 
       <div class="controls">
-        <input id="searchInput" type="search" placeholder="Search title, CUSA / PPSA ID..." autocomplete="off" />
+        <input id="searchInput" type="text" placeholder="Search title, CUSA / PPSA ID..." autocomplete="off" />
         <select id="sortSelect" aria-label="Sort packages">
           <option value="title">Sort: Title (A–Z)</option>
           <option value="size_desc">Sort: Size (Largest)</option>
@@ -150,7 +150,7 @@
       <h2 id="settingsTitle">Settings</h2>
 
       <!-- Mode A: Optional PC/NAS Server Mode Settings -->
-      <form id="settingsForm" class="settings-form">
+      <div id="settingsForm" class="settings-form">
         <div id="serverSettingsSection">
           <div class="form-row">
             <label for="cfgPs5Ip">PS5 IP Address</label>
@@ -274,14 +274,14 @@
 
         <div class="form-actions">
           <button type="button" class="btn btn-secondary" data-close="settingsModal">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save &amp; Rescan</button>
+          <button type="button" id="saveSettingsBtn" class="btn btn-primary">Save &amp; Rescan</button>
         </div>
-      </form>
+      </div>
     </div>
   </div>
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script src="/app.js?v=2.1.1"></script>
+  <script src="/app.js?v=2.1.2"></script>
 </body>
 </html>
