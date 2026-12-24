@@ -278,11 +278,27 @@ static int json_find_str_in(const char *start, const char *end, const char *key,
 }
 
 static void parse_param_json_blob(const uint8_t *data, size_t len, PkgMeta *meta) {
+    /* Entry 0x1260 can be XML (e.g. changeinfo.xml / pronunciation.xml) in PS4 PKGs!
+     * Only parse if the blob is actually a JSON object containing PS5 param.json keys. */
+    size_t off = 0;
+    while (off < len && (data[off] == ' ' || data[off] == '\t' || data[off] == '\r' || data[off] == '\n')) {
+        off++;
+    }
+    if (off >= len || data[off] != '{') {
+        return;
+    }
+
     char *txt = (char *)malloc(len + 1);
     if (!txt) return;
     memcpy(txt, data, len);
     txt[len] = '\0';
     const char *end = txt + len;
+
+    if (!strstr(txt, "\"titleId\"") && !strstr(txt, "\"localizedParameters\"") &&
+        !strstr(txt, "\"contentId\"") && !strstr(txt, "\"applicationCategoryType\"")) {
+        free(txt);
+        return;
+    }
 
     snprintf(meta->platform, sizeof(meta->platform), "PS5");
 
@@ -493,6 +509,14 @@ int pkg_parse_from_reader(
     }
 
     free(tbl);
+
+    /* Safety guard: CUSA titles in non-FIH containers are always PS4, never PS5 */
+    if (!is_ps5 && strncasecmp(out->title_id, "CUSA", 4) == 0) {
+        snprintf(out->platform, sizeof(out->platform), "PS4");
+        if (strcmp(out->category, "PS5 Game") == 0) {
+            snprintf(out->category, sizeof(out->category), "Game");
+        }
+    }
     return 0;
 }
 

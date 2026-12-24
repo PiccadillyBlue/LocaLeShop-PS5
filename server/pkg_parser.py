@@ -339,7 +339,7 @@ def parse_pkg_file(filepath: str) -> PkgMetadata:
                 elif entry.entry_id in (ENTRY_ID_PARAM_JSON, ENTRY_ID_PARAM_JSON_ALT) and entry.size <= 2 * 1024 * 1024:
                     f.seek(entry.offset)
                     pj = parse_param_json(f.read(entry.size))
-                    if pj:
+                    if pj and any(k in pj for k in ("titleId", "localizedParameters", "contentId", "applicationCategoryType")):
                         meta.platform = "PS5"
                         meta.title_id = str(pj.get("titleId") or meta.title_id).strip()
                         meta.content_id = str(

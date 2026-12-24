@@ -27,7 +27,7 @@
 #include <unistd.h>
 
 #define MAX_LOCAL_SCAN_DEPTH 5
-#define CACHE_MAGIC          "LSC1"
+#define CACHE_MAGIC          "LSC2"
 
 typedef struct {
     char *data;

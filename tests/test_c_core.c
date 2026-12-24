@@ -90,18 +90,22 @@ static void write_ps4_test_pkg(const char *path) {
         kc += (uint32_t)kl;
     }
 
+    const char *xml_blob = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><changeinfo/>";
+    size_t xml_len = strlen(xml_blob);
+
     size_t sfo_len = d_off + dc;
     uint8_t hdr[0x100];
     memset(hdr, 0, sizeof(hdr));
     memcpy(hdr, "\x7f" "CNT", 4);
-    wr_be32(hdr + 0x10, 2);
+    wr_be32(hdr + 0x10, 3);
     wr_be32(hdr + 0x18, 0x100);
     memcpy(hdr + 0x40, "UP0001-CUSA54321_00-CTESTGAME0000001", 36);
 
-    uint8_t tbl[64];
+    uint8_t tbl[96];
     memset(tbl, 0, sizeof(tbl));
-    uint32_t off1 = 0x100 + 64;
+    uint32_t off1 = 0x100 + 96;
     uint32_t off2 = off1 + (uint32_t)sfo_len;
+    uint32_t off3 = off2 + (uint32_t)sizeof(SAMPLE_PNG);
     wr_be32(tbl + 0, 0x00001000U);
     wr_be32(tbl + 16, off1);
     wr_be32(tbl + 20, (uint32_t)sfo_len);
@@ -110,12 +114,18 @@ static void write_ps4_test_pkg(const char *path) {
     wr_be32(tbl + 48, off2);
     wr_be32(tbl + 52, (uint32_t)sizeof(SAMPLE_PNG));
 
+    /* Include an XML entry at 0x1260 (like real PS4 PKGs) to ensure it isn't misclassified as PS5 */
+    wr_be32(tbl + 64, 0x00001260U);
+    wr_be32(tbl + 80, off3);
+    wr_be32(tbl + 84, (uint32_t)xml_len);
+
     FILE *f = fopen(path, "wb");
     assert(f != NULL);
     fwrite(hdr, 1, sizeof(hdr), f);
     fwrite(tbl, 1, sizeof(tbl), f);
     fwrite(sfo, 1, sfo_len, f);
     fwrite(SAMPLE_PNG, 1, sizeof(SAMPLE_PNG), f);
+    fwrite(xml_blob, 1, xml_len, f);
     fclose(f);
 }
 
@@ -182,6 +192,7 @@ int main(void) {
     assert(strcmp(m4.system_version, "9.00") == 0);
     assert(strcmp(m4.region, "USA") == 0);
     assert(strcmp(m4.platform, "PS4") == 0);
+    assert(strcmp(m4.category, "Game") == 0);
     assert(m4.has_icon == 1);
     assert(m4.icon_size == sizeof(SAMPLE_PNG));
     printf("[PASS] PS4 CNT + PARAM.SFO + icon0.png parser\n");
@@ -230,7 +241,7 @@ int main(void) {
     char *cat_json = catalog_build_catalog_json("127.0.0.1:12810");
     assert(cat_json != NULL);
     assert(strstr(cat_json, "\"mode\":\"ps5-standalone\"") != NULL);
-    assert(strstr(cat_json, "\"version\":\"2.2.0\"") != NULL);
+    assert(strstr(cat_json, "\"version\":\"2.2.1\"") != NULL);
     assert(strstr(cat_json, "\"installed_known\":true") != NULL);
     assert(strstr(cat_json, "\"installed\":true") != NULL);
     assert(strstr(cat_json, "\"installed\":false") != NULL);

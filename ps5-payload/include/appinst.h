@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define LOCALESHOP_VERSION    "2.2.0"
+#define LOCALESHOP_VERSION    "2.2.1"
 
 #define CONTENTID_SIZE        0x30
 #define PLAYGOSCENARIOID_SIZE 3
