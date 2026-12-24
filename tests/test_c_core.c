@@ -202,7 +202,7 @@ int main(void) {
     snprintf(cfg_json, sizeof(cfg_json),
              "{\"auto_discover_servers\":false,"
              "\"local_dirs\":[\"%s\"],"
-             "\"smb_shares\":[{\"name\":\"TestNAS\",\"host\":\"192.0.2.10\",\"share\":\"Games\",\"path\":\"PS5\",\"user\":\"tester\",\"password\":\"secret\",\"enabled\":false}],"
+             "\"smb_shares\":[{\"name\":\"TestNAS\",\"host\":\"192.0.2.10\",\"share\":\"Games/PS5\",\"path\":\"PKGs\",\"user\":\"tester\",\"password\":\"secret\",\"enabled\":false}],"
              "\"remote_servers\":[]}",
              pkgdir);
     int rescan_needed = 0;
@@ -216,6 +216,7 @@ int main(void) {
     assert(loaded.smb_share_count == 1);
     assert(strcmp(loaded.smb_shares[0].host, "192.0.2.10") == 0);
     assert(strcmp(loaded.smb_shares[0].share, "Games") == 0);
+    assert(strcmp(loaded.smb_shares[0].path, "PS5/PKGs") == 0);
     assert(strcmp(loaded.smb_shares[0].user, "tester") == 0);
     assert(loaded.smb_shares[0].enabled == 0);
     printf("[PASS] Config JSON save/load & SMB share persistence\n");
@@ -229,7 +230,7 @@ int main(void) {
     char *cat_json = catalog_build_catalog_json("127.0.0.1:12810");
     assert(cat_json != NULL);
     assert(strstr(cat_json, "\"mode\":\"ps5-standalone\"") != NULL);
-    assert(strstr(cat_json, "\"version\":\"2.1.2\"") != NULL);
+    assert(strstr(cat_json, "\"version\":\"2.2.0\"") != NULL);
     assert(strstr(cat_json, "\"installed_known\":true") != NULL);
     assert(strstr(cat_json, "\"installed\":true") != NULL);
     assert(strstr(cat_json, "\"installed\":false") != NULL);

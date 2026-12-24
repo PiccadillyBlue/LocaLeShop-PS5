@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LocaLeShop — PlayStation 5</title>
-  <link rel="stylesheet" href="/styles.css?v=2.1.2" />
+  <link rel="stylesheet" href="/styles.css?v=2.2.0" />
 </head>
 <body>
   <div class="bg-glow"></div>
@@ -25,7 +25,7 @@
         </svg>
       </div>
       <div>
-        <h1>LocaLeShop <span class="badge-ps5">PS5</span> <span class="badge-ver" id="appVersionBadge">v2.1.2</span></h1>
+        <h1>LocaLeShop <span class="badge-ps5">PS5</span> <span class="badge-ver" id="appVersionBadge">v2.2.0</span></h1>
         <p class="subtitle" id="serverUrlLabel">Local Network PKG Stream Installer</p>
       </div>
     </div>
@@ -200,7 +200,11 @@
             </div>
             <div id="smbShareList" class="source-list"></div>
 
-            <div class="add-box">
+            <div id="smbEditorBox" class="add-box">
+              <div class="editor-head">
+                <strong id="smbEditorTitle">Add SMB Share</strong>
+                <button type="button" id="cancelEditSmbBtn" class="btn btn-secondary btn-sm hidden">Cancel Edit</button>
+              </div>
               <div class="form-grid-2">
                 <div class="form-row">
                   <label for="newSmbHost">Server IP / Hostname</label>
@@ -208,13 +212,13 @@
                 </div>
                 <div class="form-row">
                   <label for="newSmbShare">Share Name</label>
-                  <input id="newSmbShare" type="text" placeholder="Games" />
+                  <input id="newSmbShare" type="text" placeholder="Drive_W" />
                 </div>
               </div>
               <div class="form-grid-2">
                 <div class="form-row">
                   <label for="newSmbPath">Subfolder <span class="muted">(optional)</span></label>
-                  <input id="newSmbPath" type="text" placeholder="PS5/PKGs" />
+                  <input id="newSmbPath" type="text" placeholder="ps5/PKGs" />
                 </div>
                 <div class="form-row">
                   <label for="newSmbName">Display Label <span class="muted">(optional)</span></label>
@@ -282,6 +286,6 @@
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <script src="/app.js?v=2.1.2"></script>
+  <script src="/app.js?v=2.2.0"></script>
 </body>
 </html>

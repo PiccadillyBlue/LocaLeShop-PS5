@@ -25,6 +25,8 @@ typedef struct {
     char password[128];
     char domain[128];
     int enabled;
+    int last_pkg_count;
+    char last_error[256];
 } SmbShareConfig;
 
 typedef struct {

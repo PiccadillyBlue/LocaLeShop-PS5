@@ -8,7 +8,7 @@
       "filename": "localeshop-daemon.elf",
       "url": "https://github.com/PiccadillyBlue/LocaLeShop-PS5/releases/latest/download/localeshop-daemon.elf",
       "description": "All-in-one PS5 eShop & PKG stream-installer on port 12810. Browse and stream-install PS5/PS4 PKGs directly from SMB2/3 shares, USB/local storage, or optional LAN servers into PS5 Downloads/Uploads.",
-      "version": "v2.1.2",
+      "version": "v2.2.0",
       "last_update": "2026-12-24",
       "category": "Networking & Servers",
       "author": "PiccadillyBlue",

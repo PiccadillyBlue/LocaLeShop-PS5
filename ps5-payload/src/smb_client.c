@@ -77,7 +77,9 @@ void smb_client_init(void) {
 }
 
 static void normalize_smb_path(const char *in, char *out, size_t out_sz) {
-    if (!in || !out || out_sz == 0) return;
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!in) return;
     while (*in == '/' || *in == '\\') in++;
     size_t j = 0;
     for (size_t i = 0; in[i] && j + 1 < out_sz; i++) {
@@ -87,6 +89,37 @@ static void normalize_smb_path(const char *in, char *out, size_t out_sz) {
     }
     while (j > 0 && out[j - 1] == '/') j--;
     out[j] = '\0';
+}
+
+void smb_normalize_share_and_path(
+    const char *raw_share,
+    const char *raw_path,
+    char *out_share,
+    size_t share_sz,
+    char *out_path,
+    size_t path_sz
+) {
+    char clean_share[512];
+    char clean_path[512];
+    normalize_smb_path(raw_share, clean_share, sizeof(clean_share));
+    normalize_smb_path(raw_path, clean_path, sizeof(clean_path));
+
+    char *slash = strchr(clean_share, '/');
+    if (slash) {
+        *slash = '\0';
+        const char *extra = slash + 1;
+        while (*extra == '/') extra++;
+        if (extra[0] && clean_path[0]) {
+            snprintf(out_path, path_sz, "%s/%s", extra, clean_path);
+        } else if (extra[0]) {
+            snprintf(out_path, path_sz, "%s", extra);
+        } else {
+            snprintf(out_path, path_sz, "%s", clean_path);
+        }
+    } else {
+        snprintf(out_path, path_sz, "%s", clean_path);
+    }
+    snprintf(out_share, share_sz, "%s", clean_share);
 }
 
 static int ends_with_pkg(const char *name) {
@@ -138,7 +171,16 @@ static struct smb2_context *smb_connect_one(
         user_arg = "";
     }
 
-    int rc = smb2_connect_share(smb2, cfg->host, cfg->share, user_arg);
+    char share_only[128];
+    char ignored_path[512];
+    smb_normalize_share_and_path(cfg->share, cfg->path, share_only, sizeof(share_only), ignored_path, sizeof(ignored_path));
+    if (!share_only[0]) {
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "Missing SMB share name");
+        smb2_destroy_context(smb2);
+        return NULL;
+    }
+
+    int rc = smb2_connect_share(smb2, cfg->host, share_only, user_arg);
     if (rc < 0) {
         if (err_buf && err_sz) {
             const char *e = smb2_get_error(smb2);
@@ -188,8 +230,9 @@ int smb_test_share(const SmbShareConfig *cfg, char *err_buf, size_t err_sz, int 
     struct smb2_context *smb2 = smb_connect(cfg, err_buf, err_sz);
     if (!smb2) return -1;
 
+    char share_only[128];
     char root_path[512];
-    normalize_smb_path(cfg->path, root_path, sizeof(root_path));
+    smb_normalize_share_and_path(cfg->share, cfg->path, share_only, sizeof(share_only), root_path, sizeof(root_path));
 
     struct smb2dir *dir = smb2_opendir(smb2, root_path);
     if (!dir) {
@@ -222,7 +265,11 @@ typedef struct {
     const SmbShareConfig *cfg;
     struct smb2_context *smb2;
     uint32_t max_read;
+    char share_only[128];
     char label[128];
+    int pkg_found;
+    int open_failures;
+    char last_err[256];
     SmbPkgFoundCb on_pkg;
     SmbCacheLookupCb cache_lookup;
     SmbIconSaveCb on_icon;
@@ -233,7 +280,14 @@ static void scan_dir_recursive(SmbScanState *st, const char *rel_dir, int depth)
     if (depth > SMB_MAX_SCAN_DEPTH) return;
 
     struct smb2dir *dir = smb2_opendir(st->smb2, rel_dir);
-    if (!dir) return;
+    if (!dir) {
+        if (!st->last_err[0]) {
+            const char *e = smb2_get_error(st->smb2);
+            snprintf(st->last_err, sizeof(st->last_err), "opendir '%s': %s",
+                     rel_dir, (e && e[0]) ? e : "failed");
+        }
+        return;
+    }
 
     /* Collect subdirs first so we can close this smb2dir before recursing (low server handle usage) */
     char **subdirs = NULL;
@@ -275,7 +329,7 @@ static void scan_dir_recursive(SmbScanState *st, const char *rel_dir, int depth)
         }
 
         char unique_key[1400];
-        snprintf(unique_key, sizeof(unique_key), "smb://%s/%s/%s", st->cfg->host, st->cfg->share, child_path);
+        snprintf(unique_key, sizeof(unique_key), "smb://%s/%s/%s", st->cfg->host, st->share_only, child_path);
 
         char pkg_id[24];
         pkg_make_id(unique_key, pkg_id);
@@ -292,6 +346,12 @@ static void scan_dir_recursive(SmbScanState *st, const char *rel_dir, int depth)
         if (!cache_hit) {
             struct smb2fh *fh = smb2_open(st->smb2, child_path, O_RDONLY);
             if (!fh) {
+                st->open_failures++;
+                if (!st->last_err[0]) {
+                    const char *e = smb2_get_error(st->smb2);
+                    snprintf(st->last_err, sizeof(st->last_err), "open '%s': %s",
+                             ent->name, (e && e[0]) ? e : "failed");
+                }
                 continue;
             }
             SmbReadCtx rctx;
@@ -331,6 +391,7 @@ static void scan_dir_recursive(SmbScanState *st, const char *rel_dir, int depth)
         snprintf(meta.smb_rel_path, sizeof(meta.smb_rel_path), "%s", child_path);
         snprintf(meta.source_label, sizeof(meta.source_label), "%s", st->label);
 
+        st->pkg_found++;
         if (st->on_pkg) {
             st->on_pkg(&meta, st->user_ctx);
         }
@@ -352,16 +413,23 @@ int smb_scan_share(
     SmbPkgFoundCb on_pkg,
     SmbCacheLookupCb cache_lookup,
     SmbIconSaveCb on_icon,
-    void *user_ctx
+    void *user_ctx,
+    int *out_pkg_count,
+    char *err_buf,
+    size_t err_sz
 ) {
+    if (out_pkg_count) *out_pkg_count = 0;
+    if (err_buf && err_sz) err_buf[0] = '\0';
+
     if (!cfg || !cfg->enabled || !cfg->host[0] || !cfg->share[0]) {
         return -1;
     }
 
-    char err[256];
+    char err[256] = {0};
     struct smb2_context *smb2 = smb_connect(cfg, err, sizeof(err));
     if (!smb2) {
         printf("[smb] Failed connecting to //%s/%s: %s\n", cfg->host, cfg->share, err);
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "%s", err[0] ? err : "SMB connect failed");
         return -1;
     }
 
@@ -374,22 +442,31 @@ int smb_scan_share(
     st.cfg = cfg;
     st.smb2 = smb2;
     st.max_read = max_r;
+
+    char root_path[512];
+    smb_normalize_share_and_path(cfg->share, cfg->path, st.share_only, sizeof(st.share_only), root_path, sizeof(root_path));
+
     if (cfg->name[0]) {
         snprintf(st.label, sizeof(st.label), "SMB: %s", cfg->name);
+    } else if (root_path[0]) {
+        snprintf(st.label, sizeof(st.label), "SMB: %s/%s/%s", cfg->host, st.share_only, root_path);
     } else {
-        snprintf(st.label, sizeof(st.label), "SMB: %s/%s", cfg->host, cfg->share);
+        snprintf(st.label, sizeof(st.label), "SMB: %s/%s", cfg->host, st.share_only);
     }
     st.on_pkg = on_pkg;
     st.cache_lookup = cache_lookup;
     st.on_icon = on_icon;
     st.user_ctx = user_ctx;
 
-    char root_path[512];
-    normalize_smb_path(cfg->path, root_path, sizeof(root_path));
     scan_dir_recursive(&st, root_path, 0);
 
     smb2_disconnect_share(smb2);
     smb2_destroy_context(smb2);
+
+    if (out_pkg_count) *out_pkg_count = st.pkg_found;
+    if (err_buf && err_sz && st.last_err[0]) {
+        snprintf(err_buf, err_sz, "%s", st.last_err);
+    }
     return 0;
 }
 

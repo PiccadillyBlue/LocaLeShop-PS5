@@ -22,13 +22,26 @@ void smb_client_init(void);
 /* Test SMB share connectivity and count top-level entries. Returns 0 on success. */
 int smb_test_share(const SmbShareConfig *cfg, char *err_buf, size_t err_sz, int *out_entries);
 
+/* Normalize a share config so "Drive_W/ps5/PKGs" splits cleanly into share="Drive_W", path="ps5/PKGs". */
+void smb_normalize_share_and_path(
+    const char *raw_share,
+    const char *raw_path,
+    char *out_share,
+    size_t share_sz,
+    char *out_path,
+    size_t path_sz
+);
+
 /* Recursively scan an SMB share for `.pkg` files, using metadata/icon cache when possible. */
 int smb_scan_share(
     const SmbShareConfig *cfg,
     SmbPkgFoundCb on_pkg,
     SmbCacheLookupCb cache_lookup,
     SmbIconSaveCb on_icon,
-    void *user_ctx
+    void *user_ctx,
+    int *out_pkg_count,
+    char *err_buf,
+    size_t err_sz
 );
 
 /* Read a byte slice from a remote SMB file (used for on-demand banners/icons). Caller frees *out_buf. */

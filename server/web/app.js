@@ -13,6 +13,7 @@ var state = {
   activePkg: null,
   config: null,
   draftSmbShares: [],
+  editingSmbIndex: -1,
   draftRemoteServers: [],
   tvMode: false,
   lastDaemonErrorShown: "",
@@ -467,6 +468,53 @@ function closeModal(id) {
 }
 
 // ---- Standalone SMB & Remote Server Settings UI ----
+function clearSmbEditor() {
+  state.editingSmbIndex = -1;
+  $("newSmbHost").value = "";
+  $("newSmbShare").value = "";
+  $("newSmbPath").value = "";
+  $("newSmbName").value = "";
+  $("newSmbUser").value = "";
+  $("newSmbPass").value = "";
+  $("newSmbDomain").value = "";
+  $("smbEditorTitle").textContent = "Add SMB Share";
+  $("addSmbBtn").textContent = "Add SMB Share";
+  $("cancelEditSmbBtn").classList.add("hidden");
+  $("smbEditorBox").classList.remove("editing");
+}
+
+function loadSmbIntoEditor(sh, editIndex, isDuplicate) {
+  state.editingSmbIndex = isDuplicate ? -1 : editIndex;
+  $("newSmbHost").value = sh.host || "";
+  $("newSmbShare").value = sh.share || "";
+  $("newSmbPath").value = isDuplicate ? "" : sh.path || "";
+  $("newSmbName").value = isDuplicate ? "" : sh.name || "";
+  $("newSmbUser").value = sh.user || "";
+  $("newSmbPass").value = sh.password || "";
+  $("newSmbDomain").value = sh.domain || "";
+
+  if (isDuplicate) {
+    $("smbEditorTitle").textContent =
+      "Duplicate Share from " + (sh.host || "Server") + " (enter subfolder & click Add)";
+    $("addSmbBtn").textContent = "Add Duplicated Share";
+    $("cancelEditSmbBtn").classList.remove("hidden");
+    $("smbEditorBox").classList.add("editing");
+    $("newSmbPath").focus();
+  } else {
+    $("smbEditorTitle").textContent =
+      "Editing Share: " + (sh.name || sh.host + "/" + sh.share);
+    $("addSmbBtn").textContent = "Update Share";
+    $("cancelEditSmbBtn").classList.remove("hidden");
+    $("smbEditorBox").classList.add("editing");
+    $("newSmbHost").focus();
+  }
+
+  if ($("smbEditorBox").scrollIntoView) {
+    $("smbEditorBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  renderSmbShareList();
+}
+
 function renderSmbShareList() {
   var list = $("smbShareList");
   if (!state.draftSmbShares.length) {
@@ -483,8 +531,22 @@ function renderSmbShareList() {
         sh.share +
         (sh.path ? "/" + sh.path : "");
       var auth = sh.user ? "User: " + sh.user : "Guest / Anonymous";
+      var statusBadge = "";
+      if (sh.last_error) {
+        statusBadge = '<span class="pill pill-err">Error</span>';
+      } else if (sh.last_pkg_count > 0) {
+        statusBadge =
+          '<span class="pill pill-server">' + sh.last_pkg_count + " PKGs</span>";
+      }
+      var errLine = sh.last_error
+        ? '<div class="source-item-err">' + escapeHtml(sh.last_error) + "</div>"
+        : "";
+      var rowCls =
+        state.editingSmbIndex === idx ? "source-item editing" : "source-item";
       return (
-        '<div class="source-item">' +
+        '<div class="' +
+        rowCls +
+        '">' +
         '<div class="source-item-info">' +
         '<div class="source-item-title">' +
         '<input type="checkbox" data-smb-toggle="' +
@@ -495,17 +557,25 @@ function renderSmbShareList() {
         "<span>" +
         escapeHtml(sh.name || sh.host + "/" + sh.share) +
         "</span>" +
+        statusBadge +
         "</div>" +
         '<div class="source-item-sub mono">' +
         escapeHtml(uri) +
         " &bull; " +
         escapeHtml(auth) +
         "</div>" +
+        errLine +
         "</div>" +
         '<div class="source-item-actions">' +
         '<button type="button" class="btn btn-secondary btn-sm" data-smb-test="' +
         idx +
         '">Test</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-smb-edit="' +
+        idx +
+        '">Edit</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-smb-dup="' +
+        idx +
+        '">Duplicate</button>' +
         '<button type="button" class="btn btn-danger btn-sm" data-smb-del="' +
         idx +
         '">Remove</button>' +
@@ -529,11 +599,30 @@ function renderSmbShareList() {
       testSmbShareObj(state.draftSmbShares[idx], e.target);
     });
   }
+  var edits = list.querySelectorAll("[data-smb-edit]");
+  for (var m = 0; m < edits.length; m++) {
+    edits[m].addEventListener("click", function (e) {
+      var idx = Number(e.target.getAttribute("data-smb-edit"));
+      loadSmbIntoEditor(state.draftSmbShares[idx], idx, false);
+    });
+  }
+  var dups = list.querySelectorAll("[data-smb-dup]");
+  for (var d = 0; d < dups.length; d++) {
+    dups[d].addEventListener("click", function (e) {
+      var idx = Number(e.target.getAttribute("data-smb-dup"));
+      loadSmbIntoEditor(state.draftSmbShares[idx], idx, true);
+    });
+  }
   var dels = list.querySelectorAll("[data-smb-del]");
   for (var k = 0; k < dels.length; k++) {
     dels[k].addEventListener("click", function (e) {
       var idx = Number(e.target.getAttribute("data-smb-del"));
       state.draftSmbShares.splice(idx, 1);
+      if (state.editingSmbIndex === idx) {
+        clearSmbEditor();
+      } else if (state.editingSmbIndex > idx) {
+        state.editingSmbIndex--;
+      }
       renderSmbShareList();
     });
   }
@@ -602,33 +691,51 @@ function renderRemoteServerList() {
 }
 
 function readNewSmbForm() {
-  var host = $("newSmbHost").value.trim();
-  var share = $("newSmbShare").value.trim().replace(/^\/+|\/+$/g, "");
-  var path = $("newSmbPath").value.trim().replace(/^\/+|\/+$/g, "");
+  var host = $("newSmbHost").value.trim().replace(/\\/g, "/");
+  var share = $("newSmbShare").value.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  var path = $("newSmbPath").value.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
   var name = $("newSmbName").value.trim();
   var user = $("newSmbUser").value.trim();
   var password = $("newSmbPass").value;
   var domain = $("newSmbDomain").value.trim();
 
-  // Convenience: allow pasting "smb://192.168.1.10/Games/PS5" into Host box
-  if (/^smb2?:\/\//i.test(host)) {
-    var stripped = host.replace(/^smb2?:\/\//i, "");
+  // Convenience: allow pasting "smb://192.168.1.10/Drive_W/ps5" or "//192.168.1.10/Drive_W/ps5" into Host box
+  if (/^(smb2?:\/\/|\/\/)/i.test(host)) {
+    var stripped = host.replace(/^(smb2?:\/\/|\/\/)/i, "");
     var parts = stripped.split("/");
     host = parts[0] || "";
     if (!share && parts[1]) share = parts[1];
-    if (!path && parts.length > 2) path = parts.slice(2).join("/");
+    if (parts.length > 2) {
+      var extra = parts.slice(2).join("/");
+      path = path ? extra + "/" + path : extra;
+    }
   }
 
+  // Auto-split "Drive_W/ps5/PKGs" entered into Share Name into share="Drive_W", path="ps5/PKGs"
+  if (share.indexOf("/") !== -1) {
+    var sp = share.split("/");
+    share = sp[0];
+    var sub = sp.slice(1).join("/");
+    path = path ? sub + "/" + path : sub;
+  }
+
+  var existing =
+    state.editingSmbIndex >= 0 && state.draftSmbShares[state.editingSmbIndex]
+      ? state.draftSmbShares[state.editingSmbIndex]
+      : null;
+
   return {
-    id: "",
-    name: name || (host && share ? host + "/" + share : ""),
+    id: existing ? existing.id || "" : "",
+    name: name || (host && share ? (path ? host + "/" + share + "/" + path : host + "/" + share) : ""),
     host: host,
     share: share,
     path: path,
     user: user,
     password: password,
     domain: domain,
-    enabled: true,
+    enabled: existing ? existing.enabled !== false : true,
+    last_pkg_count: existing ? existing.last_pkg_count || 0 : 0,
+    last_error: "",
   };
 }
 
@@ -679,8 +786,11 @@ function openSettings() {
         password: s.password || "",
         domain: s.domain || "",
         enabled: s.enabled !== false,
+        last_pkg_count: s.last_pkg_count || 0,
+        last_error: s.last_error || "",
       };
     });
+    clearSmbEditor();
     state.draftRemoteServers = (cfg.remote_servers || []).map(function (r) {
       return {
         url: r.url || "",
@@ -989,22 +1099,28 @@ $("testSmbBtn").addEventListener("click", function () {
   testSmbShareObj(readNewSmbForm(), $("testSmbBtn"));
 });
 
+$("cancelEditSmbBtn").addEventListener("click", function () {
+  clearSmbEditor();
+  renderSmbShareList();
+});
+
 $("addSmbBtn").addEventListener("click", function () {
   var sh = readNewSmbForm();
   if (!sh.host || !sh.share) {
-    showToast("Enter Server IP and Share Name to add an SMB share", "err");
+    showToast("Enter Server IP and Share Name first", "err");
     return;
   }
-  state.draftSmbShares.push(sh);
-  $("newSmbHost").value = "";
-  $("newSmbShare").value = "";
-  $("newSmbPath").value = "";
-  $("newSmbName").value = "";
-  $("newSmbUser").value = "";
-  $("newSmbPass").value = "";
-  $("newSmbDomain").value = "";
-  renderSmbShareList();
-  showToast("Added SMB share — click 'Save & Rescan' to index it", "ok");
+  if (state.editingSmbIndex >= 0 && state.editingSmbIndex < state.draftSmbShares.length) {
+    state.draftSmbShares[state.editingSmbIndex] = sh;
+    clearSmbEditor();
+    renderSmbShareList();
+    showToast("Updated SMB share — click 'Save & Rescan' to apply", "ok");
+  } else {
+    state.draftSmbShares.push(sh);
+    clearSmbEditor();
+    renderSmbShareList();
+    showToast("Added SMB share — click 'Save & Rescan' to index it", "ok");
+  }
 });
 
 $("discoverServersBtn").addEventListener("click", function () {
@@ -1120,17 +1236,15 @@ for (var c = 0; c < closeNodes.length; c++) {
 function saveSettings() {
   var payload;
   if (state.mode === "ps5-standalone") {
-    // If the user typed a share in the Add form without clicking Add, include it!
+    // If the user typed or edited a share in the editor without clicking Add/Update, apply it!
     var pendingSmb = readNewSmbForm();
     if (pendingSmb.host && pendingSmb.share) {
-      state.draftSmbShares.push(pendingSmb);
-      $("newSmbHost").value = "";
-      $("newSmbShare").value = "";
-      $("newSmbPath").value = "";
-      $("newSmbName").value = "";
-      $("newSmbUser").value = "";
-      $("newSmbPass").value = "";
-      $("newSmbDomain").value = "";
+      if (state.editingSmbIndex >= 0 && state.editingSmbIndex < state.draftSmbShares.length) {
+        state.draftSmbShares[state.editingSmbIndex] = pendingSmb;
+      } else {
+        state.draftSmbShares.push(pendingSmb);
+      }
+      clearSmbEditor();
     }
     var localDirs = $("cfgLocalDirs")
       .value.split(/\r?\n/)

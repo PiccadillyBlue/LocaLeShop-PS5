@@ -763,6 +763,38 @@ body {
   gap: 10px;
 }
 
+.add-box.editing {
+  border-style: solid;
+  border-color: var(--border-focus);
+  background: rgba(0, 112, 209, 0.12);
+}
+
+.editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: #7dd3fc;
+}
+
+.source-item.editing {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
+}
+
+.source-item-err {
+  font-size: 0.74rem;
+  color: #fca5a5;
+  margin-top: 2px;
+}
+
+.pill-err {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fecaca;
+}
+
 .inline-actions {
   display: flex;
   justify-content: flex-end;

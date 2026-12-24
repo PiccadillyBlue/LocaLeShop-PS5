@@ -472,8 +472,15 @@ static int apply_config_json_locked(const char *json, size_t len, int *out_resca
                 json_obj_get_bool(p, item_end + 1, "enabled", &sh.enabled);
 
                 if (sh.host[0] && sh.share[0]) {
+                    char norm_share[128], norm_path[512];
+                    smb_normalize_share_and_path(sh.share, sh.path, norm_share, sizeof(norm_share), norm_path, sizeof(norm_path));
+                    snprintf(sh.share, sizeof(sh.share), "%s", norm_share);
+                    snprintf(sh.path, sizeof(sh.path), "%s", norm_path);
                     if (!sh.id[0]) make_share_id(&sh, sh.id);
-                    if (!sh.name[0]) snprintf(sh.name, sizeof(sh.name), "%s/%s", sh.host, sh.share);
+                    if (!sh.name[0]) {
+                        if (sh.path[0]) snprintf(sh.name, sizeof(sh.name), "%s/%s/%s", sh.host, sh.share, sh.path);
+                        else snprintf(sh.name, sizeof(sh.name), "%s/%s", sh.host, sh.share);
+                    }
                     g_cfg.smb_shares[new_cnt++] = sh;
                 }
                 p = item_end + 1;
@@ -555,7 +562,10 @@ static char *serialize_config_locked(int include_passwords) {
         sb_append(&sb, ",\"user\":"); sb_append_json_str(&sb, sh->user);
         sb_append(&sb, ",\"password\":"); sb_append_json_str(&sb, include_passwords ? sh->password : sh->password);
         sb_append(&sb, ",\"domain\":"); sb_append_json_str(&sb, sh->domain);
-        sb_appendf(&sb, ",\"enabled\":%s}", sh->enabled ? "true" : "false");
+        sb_appendf(&sb, ",\"enabled\":%s,\"last_pkg_count\":%d,\"last_error\":",
+                   sh->enabled ? "true" : "false", sh->last_pkg_count);
+        sb_append_json_str(&sb, sh->last_error);
+        sb_append(&sb, "}");
     }
     sb_append(&sb, "],\"remote_servers\":[");
     for (int i = 0; i < g_cfg.remote_server_count; i++) {
@@ -777,8 +787,19 @@ int catalog_rescan(int *out_count) {
 
     /* 2. Scan enabled SMB2/SMB3 shares */
     for (int i = 0; i < snap->smb_share_count; i++) {
+        snap->smb_shares[i].last_pkg_count = 0;
+        snap->smb_shares[i].last_error[0] = '\0';
         if (!snap->smb_shares[i].enabled) continue;
-        smb_scan_share(&snap->smb_shares[i], smb_on_pkg_cb, smb_cache_lookup_cb, smb_on_icon_cb, &col);
+        smb_scan_share(
+            &snap->smb_shares[i],
+            smb_on_pkg_cb,
+            smb_cache_lookup_cb,
+            smb_on_icon_cb,
+            &col,
+            &snap->smb_shares[i].last_pkg_count,
+            snap->smb_shares[i].last_error,
+            sizeof(snap->smb_shares[i].last_error)
+        );
     }
 
     /* 3. Optional LAN Server Auto-Discovery (merge newly discovered servers if enabled) */
@@ -832,7 +853,14 @@ int catalog_rescan(int *out_count) {
     g_items = col.items;
     g_item_count = col.count;
     g_last_scan_sec = (int64_t)time(NULL);
-    /* Update discovered/online server statuses back into live config */
+    /* Update discovered/online server statuses & SMB scan diagnostics back into live config */
+    for (int i = 0; i < g_cfg.smb_share_count && i < snap->smb_share_count; i++) {
+        if (strcmp(g_cfg.smb_shares[i].id, snap->smb_shares[i].id) == 0) {
+            g_cfg.smb_shares[i].last_pkg_count = snap->smb_shares[i].last_pkg_count;
+            snprintf(g_cfg.smb_shares[i].last_error, sizeof(g_cfg.smb_shares[i].last_error),
+                     "%s", snap->smb_shares[i].last_error);
+        }
+    }
     g_cfg.remote_server_count = snap->remote_server_count;
     for (int i = 0; i < snap->remote_server_count; i++) {
         g_cfg.remote_servers[i] = snap->remote_servers[i];
