@@ -8,6 +8,7 @@
  *   - Live HTTP/SMB transfer progress telemetry
  */
 
+#include "appinst.h"
 #include "catalog.h"
 #include "discovery.h"
 #include "smb_client.h"
@@ -167,6 +168,13 @@ static PkgMeta *g_items = NULL;
 static int g_item_count = 0;
 static int64_t g_last_scan_sec = 0;
 static int g_rescanning = 0;
+static CatalogInstalledCheckFn g_installed_check_fn = NULL;
+
+void catalog_set_installed_checker(CatalogInstalledCheckFn fn) {
+    pthread_mutex_lock(&g_cat_mtx);
+    g_installed_check_fn = fn;
+    pthread_mutex_unlock(&g_cat_mtx);
+}
 
 static pthread_mutex_t g_tx_mtx = PTHREAD_MUTEX_INITIALIZER;
 static ActiveTransfer g_transfers[MAX_TRANSFERS];
@@ -522,7 +530,7 @@ static char *serialize_config_locked(int include_passwords) {
     StrBuf sb;
     sb_init(&sb, 2048);
     sb_append(&sb, "{");
-    sb_append(&sb, "\"mode\":\"ps5-standalone\",");
+    sb_append(&sb, "\"mode\":\"ps5-standalone\",\"version\":\"" LOCALESHOP_VERSION "\",");
     sb_appendf(&sb, "\"listen_port\":%d,", g_cfg.listen_port);
     sb_append(&sb, "\"detected_lan_ip\":");
     sb_append_json_str(&sb, lan_ip);
@@ -931,8 +939,50 @@ char *catalog_build_catalog_json(const char *request_host) {
     char stream_base[256];
     catalog_get_stream_base_url(stream_base, sizeof(stream_base));
 
+    /* Snapshot items + config under lock so IPC installed checks don't hold g_cat_mtx */
     pthread_mutex_lock(&g_cat_mtx);
     int port = g_cfg.listen_port;
+    int64_t last_scan = g_last_scan_sec;
+    int count = g_item_count;
+    CatalogInstalledCheckFn check_fn = g_installed_check_fn;
+    PkgMeta *snap = NULL;
+    if (count > 0 && g_items) {
+        snap = (PkgMeta *)malloc((size_t)count * sizeof(PkgMeta));
+        if (snap) {
+            memcpy(snap, g_items, (size_t)count * sizeof(PkgMeta));
+        } else {
+            count = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_cat_mtx);
+
+    /* Query installed state per unique Title ID (fast deduplicated lookup) */
+    int *installed_flags = NULL;
+    if (check_fn && count > 0) {
+        installed_flags = (int *)calloc((size_t)count, sizeof(int));
+        if (installed_flags) {
+            for (int i = 0; i < count; i++) {
+                const char *tid = snap[i].title_id;
+                if (!tid[0]) {
+                    installed_flags[i] = -1;
+                    continue;
+                }
+                int found_prev = -1;
+                for (int j = 0; j < i; j++) {
+                    if (snap[j].title_id[0] && strcasecmp(snap[j].title_id, tid) == 0) {
+                        found_prev = j;
+                        break;
+                    }
+                }
+                if (found_prev >= 0) {
+                    installed_flags[i] = installed_flags[found_prev];
+                } else {
+                    installed_flags[i] = check_fn(tid) ? 1 : 0;
+                }
+            }
+        }
+    }
+
     char server_label[256];
     if (request_host && request_host[0]) {
         snprintf(server_label, sizeof(server_label), "http://%s", request_host);
@@ -941,15 +991,15 @@ char *catalog_build_catalog_json(const char *request_host) {
     }
 
     StrBuf sb;
-    sb_init(&sb, (size_t)g_item_count * 512 + 1024);
-    sb_append(&sb, "{\"ok\":true,\"mode\":\"ps5-standalone\",");
-    sb_appendf(&sb, "\"count\":%d,\"last_scan\":%lld,\"server_url\":",
-               g_item_count, (long long)g_last_scan_sec);
+    sb_init(&sb, (size_t)count * 540 + 1024);
+    sb_append(&sb, "{\"ok\":true,\"mode\":\"ps5-standalone\",\"version\":\"" LOCALESHOP_VERSION "\",");
+    sb_appendf(&sb, "\"installed_known\":%s,\"count\":%d,\"last_scan\":%lld,\"server_url\":",
+               installed_flags ? "true" : "false", count, (long long)last_scan);
     sb_append_json_str(&sb, server_label);
     sb_append(&sb, ",\"items\":[");
 
-    for (int i = 0; i < g_item_count; i++) {
-        const PkgMeta *m = &g_items[i];
+    for (int i = 0; i < count; i++) {
+        const PkgMeta *m = &snap[i];
         char size_human[64];
         pkg_format_bytes(m->size_bytes, size_human, sizeof(size_human));
 
@@ -979,6 +1029,12 @@ char *catalog_build_catalog_json(const char *request_host) {
         const char *src_kind = (m->source_type == PKG_SRC_SMB) ? "smb"
                              : (m->source_type == PKG_SRC_REMOTE_SERVER) ? "server" : "local";
 
+        const char *inst_json = "null";
+        if (installed_flags) {
+            if (installed_flags[i] == 1) inst_json = "true";
+            else if (installed_flags[i] == 0) inst_json = "false";
+        }
+
         if (i > 0) sb_append(&sb, ",");
         sb_append(&sb, "{\"id\":"); sb_append_json_str(&sb, m->id);
         sb_append(&sb, ",\"filename\":"); sb_append_json_str(&sb, m->filename);
@@ -997,6 +1053,7 @@ char *catalog_build_catalog_json(const char *request_host) {
         sb_append(&sb, ",\"region\":"); sb_append_json_str(&sb, m->region);
         sb_append(&sb, ",\"source_kind\":"); sb_append_json_str(&sb, src_kind);
         sb_append(&sb, ",\"source_label\":"); sb_append_json_str(&sb, m->source_label);
+        sb_appendf(&sb, ",\"installed\":%s", inst_json);
         sb_appendf(&sb, ",\"has_icon\":%s,\"has_banner\":%s",
                    m->has_icon ? "true" : "false",
                    m->has_banner ? "true" : "false");
@@ -1008,7 +1065,8 @@ char *catalog_build_catalog_json(const char *request_host) {
     }
 
     sb_append(&sb, "]}");
-    pthread_mutex_unlock(&g_cat_mtx);
+    free(installed_flags);
+    free(snap);
     return sb.data;
 }
 

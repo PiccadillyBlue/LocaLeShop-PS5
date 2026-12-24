@@ -154,6 +154,10 @@ static void write_ps5_fih_test_pkg(const char *path) {
     fclose(f);
 }
 
+static int mock_app_exists(const char *title_id) {
+    return (title_id && strcmp(title_id, "CUSA54321") == 0) ? 1 : 0;
+}
+
 int main(void) {
     char tmpdir[] = "/tmp/localeshop_ctest_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
@@ -216,7 +220,8 @@ int main(void) {
     assert(loaded.smb_shares[0].enabled == 0);
     printf("[PASS] Config JSON save/load & SMB share persistence\n");
 
-    /* Rescan local dir and verify catalog JSON output */
+    /* Rescan local dir and verify catalog JSON output (including version & installed check) */
+    catalog_set_installed_checker(mock_app_exists);
     int count = 0;
     assert(catalog_rescan(&count) == 0);
     assert(count == 2);
@@ -224,10 +229,14 @@ int main(void) {
     char *cat_json = catalog_build_catalog_json("127.0.0.1:12810");
     assert(cat_json != NULL);
     assert(strstr(cat_json, "\"mode\":\"ps5-standalone\"") != NULL);
+    assert(strstr(cat_json, "\"version\":\"2.1.0\"") != NULL);
+    assert(strstr(cat_json, "\"installed_known\":true") != NULL);
+    assert(strstr(cat_json, "\"installed\":true") != NULL);
+    assert(strstr(cat_json, "\"installed\":false") != NULL);
     assert(strstr(cat_json, "C Test PS4 Game") != NULL);
     assert(strstr(cat_json, "PS5 Native FIH Title") != NULL);
     free(cat_json);
-    printf("[PASS] Catalog rescan & standalone JSON serialization\n");
+    printf("[PASS] Catalog rescan, version badge & installed-title filtering JSON\n");
 
     /* Verify metadata + icon cache round-trip & mtime invalidation */
     catalog_cache_store(&m4);

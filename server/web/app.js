@@ -2,6 +2,8 @@
 
 var state = {
   mode: "server", // "ps5-standalone" or "server"
+  version: "",
+  installedKnown: false,
   items: [],
   filtered: [],
   category: "ALL",
@@ -87,10 +89,21 @@ function setTvMode(enabled) {
   }
 }
 
+function updateVersionBadge(ver) {
+  if (!ver) return;
+  state.version = ver;
+  var badge = $("appVersionBadge");
+  if (badge) {
+    badge.textContent = ver.charAt(0) === "v" ? ver : "v" + ver;
+  }
+}
+
 function loadCatalog() {
   return api("/api/catalog")
     .then(function (data) {
       if (data.mode) setMode(data.mode);
+      if (data.version) updateVersionBadge(data.version);
+      state.installedKnown = !!data.installed_known;
       state.items = data.items || [];
       if (state.mode === "ps5-standalone") {
         var lanIp =
@@ -123,6 +136,9 @@ function loadConfig() {
       state.config = data.config || {};
       if (state.config.mode) {
         setMode(state.config.mode);
+      }
+      if (state.config.version) {
+        updateVersionBadge(state.config.version);
       }
     })
     .catch(function (err) {
@@ -231,7 +247,9 @@ function pollTransfers() {
 function applyFilters() {
   var q = state.search.trim().toLowerCase();
   var list = state.items.filter(function (item) {
-    if (state.category !== "ALL" && item.category !== state.category) {
+    if (state.category === "NOT_INSTALLED") {
+      if (item.installed === true) return false;
+    } else if (state.category !== "ALL" && item.category !== state.category) {
       return false;
     }
     if (!q) return true;
@@ -269,11 +287,20 @@ function applyFilters() {
 function renderGrid() {
   var grid = $("pkgGrid");
   var empty = $("emptyState");
-  $("catalogCount").textContent =
-    state.filtered.length + " of " + state.items.length + " packages";
+  var countNote = state.filtered.length + " of " + state.items.length + " packages";
+  if (state.category === "NOT_INSTALLED" && !state.installedKnown && state.items.length > 0) {
+    countNote += " (connect PS5 daemon to detect installed titles)";
+  }
+  $("catalogCount").textContent = countNote;
 
   if (state.filtered.length === 0) {
     grid.innerHTML = "";
+    if (state.category === "NOT_INSTALLED" && state.items.length > 0) {
+      $("emptyStateText").innerHTML =
+        "All titles in your library are already installed on this PS5.";
+    } else {
+      setMode(state.mode);
+    }
     empty.classList.remove("hidden");
     return;
   }
@@ -296,6 +323,10 @@ function renderGrid() {
           "</div>" +
           "</div>";
       var platClass = item.platform === "PS5" ? "pill pill-ps5" : "pill";
+      var installedTag =
+        item.installed === true
+          ? '<div class="pkg-installed-tag"><span class="pill pill-installed">Installed</span></div>'
+          : "";
       var sourceRow = item.source_label
         ? '<div class="pkg-source-row">' + escapeHtml(item.source_label) + "</div>"
         : "";
@@ -315,6 +346,7 @@ function renderGrid() {
         escapeHtml(item.category) +
         "</span>" +
         "</div>" +
+        installedTag +
         "</div>" +
         '<div class="pkg-info">' +
         '<div class="pkg-title">' +
@@ -375,6 +407,9 @@ function openDetail(item) {
       return '<span class="' + cls + '">' + escapeHtml(b) + "</span>";
     })
     .join("");
+  if (item.installed === true) {
+    badgeHtml += '<span class="pill pill-installed">Installed on PS5</span>';
+  }
   if (item.source_label) {
     var scls =
       item.source_kind === "smb"
@@ -394,6 +429,9 @@ function openDetail(item) {
     ["Size", item.size_human],
     ["Filename", item.filename],
   ];
+  if (item.installed === true) {
+    badgeHtml += '<span class="pill pill-installed">Installed on PS5</span>';
+  }
   if (item.source_label) {
     meta.push(["Source", item.source_label]);
   }

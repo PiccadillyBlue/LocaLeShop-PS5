@@ -35,12 +35,14 @@ from ps5_client import (
     PS5ClientError,
     check_ps5_status,
     detect_lan_ip,
+    fetch_installed_title_ids,
     install_media_tile_on_ps5,
     open_ui_on_ps5,
     push_elf_payload,
     trigger_pkg_install,
 )
 
+LOCALESHOP_VERSION = "2.1.0"
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 DEFAULT_CONFIG_PATH = Path(os.environ.get("LOCALESHOP_CONFIG", str(BASE_DIR / "config.json")))
@@ -172,6 +174,7 @@ class AppState:
         with self.lock:
             cfg = dict(self.config)
             cfg["mode"] = "server"
+            cfg["version"] = LOCALESHOP_VERSION
             cfg["detected_lan_ip"] = (
                 cfg.get("host_ip_override")
                 or detect_lan_ip(cfg.get("ps5_ip", ""))
@@ -461,15 +464,33 @@ class LocaLeShopHandler(BaseHTTPRequestHandler):
             lan_ip = cfg.get("detected_lan_ip", "127.0.0.1")
             port = self.server.server_port
             items = state.list_catalog()
+
+            installed_set = None
+            if cfg.get("backend", "localeshop-daemon") == "localeshop-daemon" and cfg.get("ps5_ip"):
+                installed_set = fetch_installed_title_ids(
+                    ps5_ip=cfg.get("ps5_ip", ""),
+                    title_ids=[i.get("title_id", "") for i in items if i.get("title_id")],
+                    daemon_port=int(cfg.get("daemon_port", 12810)),
+                    timeout=1.5,
+                )
+
             for item in items:
                 item["stream_url"] = (
                     f"http://{lan_ip}:{port}/pkg/{item['id']}/"
                     f"{urllib.parse.quote(item['filename'])}"
                 )
+                tid = (item.get("title_id") or "").upper()
+                if installed_set is not None and tid:
+                    item["installed"] = tid in installed_set
+                else:
+                    item["installed"] = None
+
             self._send_json(
                 {
                     "ok": True,
                     "mode": "server",
+                    "version": LOCALESHOP_VERSION,
+                    "installed_known": installed_set is not None,
                     "count": len(items),
                     "last_scan": state.last_scan,
                     "server_url": f"http://{lan_ip}:{port}",
@@ -658,7 +679,7 @@ class DiscoveryResponder:
             reply = json.dumps(
                 {
                     "service": "localeshop-server",
-                    "version": "2.0.0",
+                    "version": LOCALESHOP_VERSION,
                     "host": lan_ip,
                     "port": self.http_port,
                     "name": hostname,

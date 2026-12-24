@@ -168,6 +168,16 @@ class MockPS5DaemonHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/installed":
+            tids = data.get("title_ids", [])
+            installed = [t for t in tids if str(t).upper() == "CUSA12345"]
+            body = json.dumps({"ok": True, "installed": installed}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.send_response(404)
         self.end_headers()
 
@@ -274,10 +284,15 @@ class LocaLeShopTests(unittest.TestCase):
             data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data["ok"])
             self.assertEqual(data["count"], 2)
+            self.assertTrue(data["installed_known"])
+            self.assertIn("version", data)
             titles = {i["title"] for i in data["items"]}
             self.assertEqual(titles, {"Astro Homebrew Demo", "PS5 Native Utility"})
 
             astro = next(i for i in data["items"] if i["title_id"] == "CUSA12345")
+            ps5_util = next(i for i in data["items"] if i["title_id"] == "PPSA99999")
+            self.assertTrue(astro["installed"])
+            self.assertFalse(ps5_util["installed"])
             with urllib.request.urlopen(f"{self.base}{astro['icon_url']}") as icon_resp:
                 self.assertEqual(icon_resp.status, 200)
                 self.assertEqual(icon_resp.read(), SAMPLE_PNG)

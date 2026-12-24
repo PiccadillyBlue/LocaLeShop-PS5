@@ -68,6 +68,10 @@ typedef struct {
     int done;
 } ActiveTransfer;
 
+/* Optional callback to check if a Title ID is currently installed on PS5 (returns 1/0). */
+typedef int (*CatalogInstalledCheckFn)(const char *title_id);
+void catalog_set_installed_checker(CatalogInstalledCheckFn fn);
+
 /* Initialize catalog subsystem, config, and on-disk metadata/icon cache. */
 int catalog_init(const char *data_dir, int listen_port);
 

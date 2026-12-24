@@ -79,6 +79,18 @@ body {
   letter-spacing: 0.06em;
 }
 
+.badge-ver {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #cbd5e1;
+  letter-spacing: 0.02em;
+}
+
 .subtitle {
   font-size: 0.8rem;
   color: var(--text-muted);
@@ -419,6 +431,19 @@ body {
 .pill-ps5 {
   background: rgba(0, 112, 209, 0.9);
   border-color: rgba(56, 189, 248, 0.6);
+}
+
+.pill-installed {
+  background: rgba(22, 163, 74, 0.88);
+  border-color: rgba(74, 222, 128, 0.65);
+  color: #f0fdf4;
+}
+
+.pkg-installed-tag {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  pointer-events: none;
 }
 
 .pkg-info {

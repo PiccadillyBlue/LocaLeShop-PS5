@@ -50,7 +50,7 @@ def build_manifest(
     entries = [
         {
             "id": "localeshop-daemon",
-            "name": "LocaLeShop-PS5 (All-in-One)",
+            "name": "LocaLeShop-PS5",
             "filename": "localeshop-daemon.elf",
             "url": f"{base_dl}/localeshop-daemon.elf",
             "description": (
@@ -61,21 +61,6 @@ def build_manifest(
             "version": version,
             "last_update": date_str,
             "category": "Networking & Servers",
-            "author": "PiccadillyBlue",
-            "icon_key": "localeshop",
-        },
-        {
-            "id": "localeshop-browser",
-            "name": "LocaLeShop-PS5 Launcher",
-            "filename": "localeshop-browser.elf",
-            "url": f"{base_dl}/localeshop-browser.elf",
-            "description": (
-                "One-click launcher that starts the all-in-one LocaLeShop daemon "
-                "if not already running and opens the PS5 Web Browser to the 10-foot TV eShop UI."
-            ),
-            "version": version,
-            "last_update": date_str,
-            "category": "Utilities & Tools",
             "author": "PiccadillyBlue",
             "icon_key": "localeshop",
         },

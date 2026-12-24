@@ -792,7 +792,8 @@ static void handle_client(int cfd, const char *client_ip) {
             resp,
             sizeof(resp),
             "{\"ok\":true,\"online\":true,\"configured\":true,"
-            "\"mode\":\"ps5-standalone\",\"backend\":\"standalone-smb\","
+            "\"mode\":\"ps5-standalone\",\"version\":\"" LOCALESHOP_VERSION "\","
+            "\"backend\":\"standalone-smb\","
             "\"lan_ip\":\"%s\",\"task_status\":{\"busy\":%s,\"state\":\"%s\","
             "\"last_rc\":%d,\"last_rc_hex\":\"0x%08X\",\"last_title\":\"%s\"}}",
             lan_ip,
@@ -863,11 +864,58 @@ static void handle_client(int cfd, const char *client_ip) {
             200,
             "OK",
             "{\"ok\":true,\"service\":\"localeshop-ps5-daemon\","
-            "\"api\":\"libSceAppInstUtil\",\"version\":\"2.0.0\","
+            "\"api\":\"libSceAppInstUtil\",\"version\":\"" LOCALESHOP_VERSION "\","
             "\"mode\":\"all-in-one\",\"smb\":true,\"discovery\":true,"
-            "\"browser\":true,\"media_tile\":true,\"webui\":true}",
+            "\"installed_check\":true,\"browser\":true,\"media_tile\":true,\"webui\":true}",
             is_head
         );
+        free(buf);
+        return;
+    }
+
+    /* Check which Title IDs from JSON {"title_ids":["CUSA12345",...]} are installed on PS5 */
+    if (is_post && strcmp(path, "/installed") == 0) {
+        const char *arr = strstr(body, "\"title_ids\"");
+        if (arr) arr = strchr(arr, '[');
+        size_t cap = 4096;
+        char *out = (char *)malloc(cap);
+        if (!out) {
+            send_http_json(cfd, 500, "Internal Server Error", "{\"ok\":false,\"error\":\"Out of memory\"}", 0);
+            free(buf);
+            return;
+        }
+        size_t olen = (size_t)snprintf(out, cap, "{\"ok\":true,\"installed\":[");
+        int first = 1;
+        if (arr) {
+            const char *p = arr + 1;
+            while (*p && *p != ']') {
+                while (*p && *p != '"' && *p != ']') p++;
+                if (*p != '"') break;
+                p++;
+                char tid[64];
+                size_t j = 0;
+                while (*p && *p != '"' && j + 1 < sizeof(tid)) {
+                    tid[j++] = *p++;
+                }
+                tid[j] = '\0';
+                if (*p == '"') p++;
+                if (tid[0] && appinst_app_exists(tid)) {
+                    if (olen + 128 >= cap) {
+                        cap *= 2;
+                        char *tmp = (char *)realloc(out, cap);
+                        if (!tmp) break;
+                        out = tmp;
+                    }
+                    char esc[96];
+                    ls_json_escape(tid, esc, sizeof(esc));
+                    olen += (size_t)snprintf(out + olen, cap - olen, "%s\"%s\"", first ? "" : ",", esc);
+                    first = 0;
+                }
+            }
+        }
+        snprintf(out + olen, cap - olen, "]}");
+        send_http_json(cfd, 200, "OK", out, 0);
+        free(out);
         free(buf);
         return;
     }
@@ -1052,8 +1100,9 @@ int localeshop_daemon_run(void) {
         return 1;
     }
 
-    /* Initialize standalone catalog, SMB client, and on-disk metadata/icon cache */
+    /* Initialize standalone catalog, SMB client, installed-title checker, and on-disk cache */
     catalog_init("/data/localeshop", DAEMON_PORT);
+    catalog_set_installed_checker(appinst_app_exists);
 
     /* Ensure the LocaLeShop Media-tab tile (LCLS00001) is installed (defaults to standalone :12810) */
     const char *tile_fallback = (LOCALESHOP_URL[0] != '\0') ? LOCALESHOP_URL : "http://127.0.0.1:12810/";
@@ -1093,8 +1142,8 @@ int localeshop_daemon_run(void) {
 
     char lan_ip[64];
     discovery_detect_local_ip(lan_ip, sizeof(lan_ip));
-    ps5_notify("LocaLeShop v2.0 ready: http://%s:%d/", lan_ip, DAEMON_PORT);
-    printf("[daemon] All-in-One LocaLeShop v2.0 listening on http://%s:%d/\n", lan_ip, DAEMON_PORT);
+    ps5_notify("LocaLeShop v" LOCALESHOP_VERSION " ready: http://%s:%d/", lan_ip, DAEMON_PORT);
+    printf("[daemon] All-in-One LocaLeShop v" LOCALESHOP_VERSION " listening on http://%s:%d/\n", lan_ip, DAEMON_PORT);
 
     while (g_running) {
         struct sockaddr_in caddr;

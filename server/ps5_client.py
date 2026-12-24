@@ -335,6 +335,37 @@ def open_ui_on_ps5(
         raise daemon_err
 
 
+def fetch_installed_title_ids(
+    ps5_ip: str,
+    title_ids: list[str],
+    daemon_port: int = 12810,
+    timeout: float = 2.0,
+) -> Optional[set[str]]:
+    """
+    Query the PS5 LocaLeShop daemon (`POST /installed`) to see which Title IDs
+    from `title_ids` are currently installed on the console.
+    Returns a set of installed Title IDs (uppercase), or None if unreachable.
+    """
+    if not ps5_ip or not ps5_ip.strip():
+        return None
+    unique_ids = sorted({t.strip() for t in title_ids if t and t.strip()})
+    if not unique_ids:
+        return set()
+    try:
+        resp = _http_json(
+            f"http://{ps5_ip.strip()}:{int(daemon_port)}/installed",
+            method="POST",
+            payload={"title_ids": unique_ids},
+            timeout=timeout,
+        )
+        installed = resp.get("installed")
+        if isinstance(installed, list):
+            return {str(t).upper() for t in installed if t}
+    except PS5ClientError:
+        pass
+    return None
+
+
 def install_media_tile_on_ps5(
     ps5_ip: str,
     server_url: str,

@@ -8,6 +8,8 @@
 extern "C" {
 #endif
 
+#define LOCALESHOP_VERSION    "2.1.0"
+
 #define CONTENTID_SIZE        0x30
 #define PLAYGOSCENARIOID_SIZE 3
 #define LANGUAGE_SIZE         8
@@ -61,6 +63,9 @@ int appinst_install_url(
     const char *icon_url,
     AppInstResult *out_res
 );
+
+/* Check whether a Title ID (e.g. CUSA12345, PPSA01234) is currently installed on PS5. Returns 1 if installed, 0 if not. */
+int appinst_app_exists(const char *title_id);
 
 /* Display a native PS5 system toast notification. */
 void ps5_notify(const char *fmt, ...);

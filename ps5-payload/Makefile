@@ -75,9 +75,11 @@ DAEMON_ELF  := $(BUILD_DIR)/localeshop-daemon.elf
 BROWSER_ELF := $(BUILD_DIR)/localeshop-browser.elf
 CLIENT_ELF  := $(BUILD_DIR)/localeshop-client.elf
 
-.PHONY: all libsmb2 test-host clean deploy deploy-browser
+.PHONY: all extras libsmb2 test-host clean deploy deploy-browser
 
-all: $(DAEMON_ELF) $(BROWSER_ELF) $(CLIENT_ELF)
+all: $(DAEMON_ELF)
+
+extras: $(BROWSER_ELF) $(CLIENT_ELF)
 
 libsmb2: $(SMB2_LIB)
 

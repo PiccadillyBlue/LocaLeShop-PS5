@@ -1,4 +1,4 @@
-name: Build & Release PS5 Payloads (pldmgr Auto-Update)
+name: Build & Release PS5 Payload (pldmgr Auto-Update)
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release version tag (e.g. v2.0.0)'
+        description: 'Release version tag (e.g. v2.1.0)'
         required: true
-        default: 'v2.0.0'
+        default: 'v2.1.0'
 
 permissions:
   contents: write
@@ -26,7 +26,7 @@ jobs:
       - name: Install toolchain dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ca-certificates curl make clang lld unzip python3
+          sudo apt-get install -y --no-install-recommends ca-certificates curl make clang lld unzip zip python3
 
       - name: Install ps5-payload-dev/sdk
         run: |
@@ -34,12 +34,12 @@ jobs:
           sudo unzip -q -o /tmp/ps5-sdk.zip -d /opt
           rm -f /tmp/ps5-sdk.zip
 
-      - name: Build PS5 Payloads
+      - name: Build PS5 Payload
         env:
           PS5_PAYLOAD_SDK: /opt/ps5-payload-sdk
         run: |
           make -C ps5-payload -j$(nproc) all
-          ls -lh ps5-payload/build/*.elf
+          ls -lh ps5-payload/build/localeshop-daemon.elf
 
       - name: Run Python & Host-Native C Core Tests
         env:
@@ -58,7 +58,18 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release with ELF assets
+      - name: Package optional PC/NAS server zip
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          STAGE="dist/localeshop-server-${TAG}"
+          mkdir -p "${STAGE}"
+          cp -r server deploy Dockerfile docker-compose.yml README.md LICENSE "${STAGE}/"
+          rm -f "${STAGE}/server/config.json"
+          find "${STAGE}" -name "__pycache__" -type d -exec rm -rf {} +
+          (cd dist && zip -rq "localeshop-server-${TAG}.zip" "localeshop-server-${TAG}")
+          ls -lh "dist/localeshop-server-${TAG}.zip"
+
+      - name: Publish GitHub Release (payload ELF + optional server zip)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
@@ -66,12 +77,10 @@ jobs:
           generate_release_notes: true
           files: |
             ps5-payload/build/localeshop-daemon.elf
-            ps5-payload/build/localeshop-browser.elf
-            ps5-payload/build/localeshop-client.elf
+            dist/localeshop-server-${{ steps.meta.outputs.tag }}.zip
 
-      - name: Update pldmgr/payloads.json with exact release checksums
+      - name: Update pldmgr/payloads.json with exact release checksum
         run: |
-          python3 scripts/update_pldmgr.py --version "${{ steps.meta.outputs.tag }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main

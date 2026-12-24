@@ -8,6 +8,7 @@
 #include "appinst.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +57,7 @@ extern int sceKernelSendNotificationRequest(
 
 /* Linked directly via ps5-payload-dev/sdk stub libraries */
 extern int sceAppInstUtilInitialize(void);
+extern int sceAppInstUtilAppExists(const char *titleId, int *exists);
 extern int sceAppInstUtilAppInstallAll(void *opt);
 extern int sceAppInstUtilInstallByPackage(
     const MetaInfo *meta,
@@ -80,6 +82,7 @@ extern const unsigned char localeshop_icon_end[];
 
 static int g_appinst_ready = 0;
 static int g_user_service_ready = 0;
+static pthread_mutex_t g_appinst_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 void ps5_notify(const char *fmt, ...) {
     SceNotificationRequest req;
@@ -170,6 +173,36 @@ int appinst_install_url(
     }
 
     return rc;
+}
+
+int appinst_app_exists(const char *title_id) {
+    if (!title_id || !title_id[0]) {
+        return 0;
+    }
+
+    pthread_mutex_lock(&g_appinst_mtx);
+    if (!g_appinst_ready) {
+        appinst_init();
+    }
+    int exists = 0;
+    int rc = -1;
+    if (g_appinst_ready) {
+        rc = sceAppInstUtilAppExists(title_id, &exists);
+    }
+    pthread_mutex_unlock(&g_appinst_mtx);
+
+    if (rc == 0) {
+        return exists ? 1 : 0;
+    }
+
+    /* Filesystem fallback if IPC call fails */
+    char path[256];
+    struct stat st;
+    snprintf(path, sizeof(path), "/user/app/%s", title_id);
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 1;
+    snprintf(path, sizeof(path), "/user/appmeta/%s", title_id);
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 1;
+    return 0;
 }
 
 int ps5_launch_browser(const char *url) {

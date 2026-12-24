@@ -59,7 +59,11 @@ Add this custom repository URL in **PS5 Payload Manager** (`Settings` → `Manag
 https://raw.githubusercontent.com/PiccadillyBlue/LocaLeShop-PS5/main/pldmgr/payloads.json
 ```
 
-`pldmgr` will automatically track new releases of `localeshop-daemon.elf` and `localeshop-browser.elf`, verify SHA-256 checksums, and let you update with one click.
+`pldmgr` will automatically track new releases of `localeshop-daemon.elf`, verify its SHA-256 checksum, and let you update with one click.
+
+Each GitHub Release ships just two files:
+- **`localeshop-daemon.elf`** — All-in-one standalone PS5 payload (SMB + USB/Local + embedded UI + LAN discovery).
+- **`localeshop-server-<version>.zip`** — Optional zero-dependency Python PC/NAS server bundle.
 
 ---
 
@@ -116,9 +120,7 @@ make -C ps5-payload -j
 ```
 
 Outputs in `ps5-payload/build/`:
-- `localeshop-daemon.elf` — All-in-one standalone PS5 eShop, multi-threaded SMB→HTTP Range bridge (`:12810`), LAN server discovery, `libSceAppInstUtil` installer, and Media-tab tile registrar.
-- `localeshop-browser.elf` — One-shot console launcher (starts the all-in-one daemon if not running and opens the PS5 Web Browser directly to LocaLeShop).
-- `localeshop-client.elf` — Minimal CLI/optional SDL2 catalog client.
+- `localeshop-daemon.elf` — All-in-one standalone PS5 eShop, multi-threaded SMB→HTTP Range bridge (`:12810`), LAN server discovery, installed-title detection, `libSceAppInstUtil` installer, and Media-tab tile registrar.
 
 ---
 
