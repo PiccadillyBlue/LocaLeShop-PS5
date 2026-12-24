@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# User-specific runtime config (use deploy/config.example.json as a template)
+server/config.json
+pkgs/
+
+# Compiled PS5 payload artifacts (attach release .elf binaries to GitHub Releases)
+ps5-payload/build/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

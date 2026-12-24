@@ -1,0 +1,17 @@
+services:
+  localeshop-ps5:
+    build: .
+    container_name: localeshop-ps5
+    restart: unless-stopped
+    # Host networking lets the server auto-detect your LAN IP and reach your PS5 directly
+    network_mode: host
+    environment:
+      - LOCALESHOP_PORT=8095
+      - LOCALESHOP_DIRS=/pkgs
+      - LOCALESHOP_PS5_IP=192.168.1.50
+      # Optional: set explicitly if auto-detection picks a VPN/virtual interface
+      # - LOCALESHOP_HOST_IP=192.168.1.100
+    volumes:
+      # Point the left side to your local .pkg folder(s)
+      - /path/to/your/pkgs:/pkgs:ro
+      - ./config:/config

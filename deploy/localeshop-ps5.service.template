@@ -1,0 +1,18 @@
+[Unit]
+Description=LocaLeShop-PS5 Local Network PKG Stream Server
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{USER}}
+Group={{GROUP}}
+WorkingDirectory={{REPO_DIR}}/server
+ExecStart={{PYTHON}} -u {{REPO_DIR}}/server/server.py --host 0.0.0.0 --port {{PORT}}
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

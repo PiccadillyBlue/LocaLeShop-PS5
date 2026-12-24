@@ -1,0 +1,14 @@
+{
+  "directories": [
+    "/path/to/ps5/pkgs",
+    "/path/to/ps4/pkgs"
+  ],
+  "ps5_ip": "192.168.1.50",
+  "daemon_port": 12810,
+  "dpi_port": 12800,
+  "elfldr_port": 9021,
+  "backend": "localeshop-daemon",
+  "host_ip_override": "",
+  "port": 8095,
+  "daemon_elf_path": ""
+}

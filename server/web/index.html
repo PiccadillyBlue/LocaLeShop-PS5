@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocaLeShop — PlayStation 5</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-glow"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+          <rect x="2" y="2" width="32" height="32" rx="9" fill="url(#psGrad)" />
+          <path d="M11 23.5V12.5H15.2C17.8 12.5 19.3 13.8 19.3 16.1C19.3 18.4 17.8 19.7 15.2 19.7H13.4V23.5H11ZM13.4 17.6H15.0C16.3 17.6 16.9 17.0 16.9 16.1C16.9 15.1 16.3 14.5 15.0 14.5H13.4V17.6Z" fill="#fff"/>
+          <path d="M21 21.1C21.7 21.6 22.7 21.9 23.6 21.9C24.7 21.9 25.3 21.4 25.3 20.7C25.3 20.0 24.7 19.7 23.4 19.3C21.5 18.8 20.5 17.8 20.5 16.1C20.5 14.1 22.1 12.6 24.4 12.6C25.6 12.6 26.6 12.9 27.3 13.4L26.5 15.2C25.9 14.8 25.1 14.6 24.4 14.6C23.4 14.6 22.9 15.1 22.9 15.7C22.9 16.4 23.5 16.7 24.8 17.1C26.7 17.6 27.7 18.6 27.7 20.3C27.7 22.4 26.1 23.9 23.6 23.9C22.2 23.9 20.9 23.5 20.1 22.8L21 21.1Z" fill="#fff"/>
+          <defs>
+            <linearGradient id="psGrad" x1="2" y1="2" x2="34" y2="34" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#0070D1" />
+              <stop offset="1" stop-color="#00C6FF" />
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+      <div>
+        <h1>LocaLeShop <span class="badge-ps5">PS5</span></h1>
+        <p class="subtitle" id="serverUrlLabel">Local Network PKG Stream Installer</p>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="ps5StatusPill" class="status-pill offline" title="Click to refresh PS5 status">
+        <span class="dot"></span>
+        <span id="ps5StatusText">PS5: Not Configured</span>
+      </button>
+      <button id="openOnPs5Btn" class="btn btn-secondary pc-only" title="Launch this Web UI inside the PS5 Web Browser">
+        Open on PS5
+      </button>
+      <button id="pushPayloadBtn" class="btn btn-secondary pc-only" title="Send localeshop-daemon.elf to PS5 elfldr">
+        Push Payload
+      </button>
+      <button id="tvModeBtn" class="btn btn-secondary" title="Toggle 10-foot TV / Console Mode">
+        TV Mode
+      </button>
+      <button id="rescanBtn" class="btn btn-secondary" title="Rescan PKG directories">
+        Rescan
+      </button>
+      <button id="settingsBtn" class="btn btn-primary" title="Configure PS5 IP & PKG folders">
+        Settings
+      </button>
+    </div>
+  </header>
+
+  <section id="transfersBar" class="transfers-bar hidden" aria-live="polite">
+    <div class="transfers-header">
+      <span class="pulse-dot"></span>
+      <strong>Live LAN Stream</strong>
+    </div>
+    <div id="transfersList" class="transfers-list"></div>
+  </section>
+
+  <main class="container">
+    <div class="toolbar">
+      <div class="tabs" id="categoryTabs" role="tablist">
+        <button class="tab active" data-cat="ALL">All</button>
+        <button class="tab" data-cat="PS5 Game">PS5</button>
+        <button class="tab" data-cat="Game">PS4 Games</button>
+        <button class="tab" data-cat="Update">Updates</button>
+        <button class="tab" data-cat="DLC">DLC</button>
+        <button class="tab" data-cat="Homebrew">Homebrew</button>
+      </div>
+
+      <div class="controls">
+        <input id="searchInput" type="search" placeholder="Search title, CUSA / PPSA ID..." autocomplete="off" />
+        <select id="sortSelect" aria-label="Sort packages">
+          <option value="title">Sort: Title (A–Z)</option>
+          <option value="size_desc">Sort: Size (Largest)</option>
+          <option value="size_asc">Sort: Size (Smallest)</option>
+          <option value="newest">Sort: Newest</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="stats-row">
+      <span id="catalogCount">Loading catalog...</span>
+      <span class="hint" id="navHint">Controller / Keyboard: D-Pad to browse • Cross / Enter to open • L1/R1 tabs • Circle / Esc back</span>
+    </div>
+
+    <div id="tvBgNote" class="tv-bg-note hidden">
+      Installs queue directly into PS5 <strong>Downloads/Uploads</strong> — safe to close the browser or play games while they finish in the background.
+    </div>
+
+    <div id="pkgGrid" class="pkg-grid" role="list"></div>
+
+    <div id="emptyState" class="empty-state hidden">
+      <h2>No `.pkg` files found</h2>
+      <p>Add your PlayStation `.pkg` folder in <strong>Settings</strong> and click <strong>Rescan</strong>.</p>
+      <button id="emptySettingsBtn" class="btn btn-primary">Open Settings</button>
+    </div>
+  </main>
+
+  <!-- Package Detail Modal -->
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="detailModal"></div>
+    <div class="modal-card detail-card">
+      <button class="modal-close" data-close="detailModal" aria-label="Close">&times;</button>
+      <div id="detailBanner" class="detail-banner">
+        <div class="detail-banner-overlay"></div>
+        <div class="detail-hero">
+          <img id="detailIcon" class="detail-icon" alt="" />
+          <div class="detail-hero-text">
+            <div class="detail-badges" id="detailBadges"></div>
+            <h2 id="detailTitle">Title</h2>
+            <p id="detailSubtitle" class="mono"></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-body">
+        <div class="meta-grid" id="detailMetaGrid"></div>
+
+        <div class="stream-url-box">
+          <label>LAN Stream URL</label>
+          <div class="stream-url-row">
+            <input id="detailStreamUrl" type="text" readonly class="mono" />
+            <button id="copyUrlBtn" class="btn btn-secondary">Copy</button>
+          </div>
+        </div>
+
+        <div class="detail-actions">
+          <button id="installBtn" class="btn btn-primary btn-lg">
+            Queue Background Install on PS5
+          </button>
+          <a id="directDownloadBtn" class="btn btn-secondary btn-lg pc-only" download>
+            Download PKG
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="settingsModal"></div>
+    <div class="modal-card settings-card">
+      <button class="modal-close" data-close="settingsModal" aria-label="Close">&times;</button>
+      <h2>Settings</h2>
+      <form id="settingsForm" class="settings-form">
+        <div class="form-row">
+          <label for="cfgPs5Ip">PS5 IP Address</label>
+          <input id="cfgPs5Ip" type="text" placeholder="192.168.1.50" />
+        </div>
+
+        <div class="form-row">
+          <label for="cfgBackend">PS5 Installer Backend</label>
+          <select id="cfgBackend">
+            <option value="localeshop-daemon">LocaLeShop Standalone PS5 Payload (libSceAppInstUtil, port 12810)</option>
+            <option value="etahen-dpi">etaHEN Direct Package Installer v2 (port 12800)</option>
+          </select>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label for="cfgDaemonPort">Daemon Port</label>
+            <input id="cfgDaemonPort" type="number" value="12810" />
+          </div>
+          <div class="form-row">
+            <label for="cfgDpiPort">DPI v2 Port</label>
+            <input id="cfgDpiPort" type="number" value="12800" />
+          </div>
+          <div class="form-row">
+            <label for="cfgElfPort">ELF Loader Port</label>
+            <input id="cfgElfPort" type="number" value="9021" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="cfgHostIp">PC LAN IP Override <span class="muted">(optional — auto-detected if blank)</span></label>
+          <input id="cfgHostIp" type="text" placeholder="Auto-detect" />
+        </div>
+
+        <div class="form-row">
+          <label for="cfgDirs">PKG Library Folders <span class="muted">(one path per line)</span></label>
+          <textarea id="cfgDirs" rows="4" placeholder="D:\PS5_PKGs"></textarea>
+        </div>
+
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary" data-close="settingsModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save &amp; Rescan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
