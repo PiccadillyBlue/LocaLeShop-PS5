@@ -13,7 +13,7 @@
       "category": "Networking & Servers",
       "author": "PiccadillyBlue",
       "icon_key": "localeshop",
-      "checksum": "2b04c8975dcc6cd9f74c85b5c0db49a08a595fab8ae23609435c4e7c3bfd8dc4"
+      "checksum": "f9318d558cfc34893dbe18e8a337fe69e11791545183f96e35aba48a9f18c1a9"
     },
     {
       "id": "localeshop-browser",
@@ -26,7 +26,7 @@
       "category": "Utilities & Tools",
       "author": "PiccadillyBlue",
       "icon_key": "localeshop",
-      "checksum": "29e07f96404a9f0c24c3b989b8a6e99fc366bf551081dc3b143cc30dbc319291"
+      "checksum": "57334bd36bbae224f9560f36f046345f747bcba19dc6586076621c990fbf57a7"
     }
   ]
 }
