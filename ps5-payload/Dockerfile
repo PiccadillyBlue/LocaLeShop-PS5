@@ -2,7 +2,7 @@
 #
 # Usage (from LocaLeShop-PS5/ps5-payload):
 #   docker build -t localeshop-ps5-builder .
-#   docker run --rm -v "${PWD}:/src" localeshop-ps5-builder
+#   docker run --rm -v "${PWD}/..:/repo" -w /repo/ps5-payload localeshop-ps5-builder
 
 FROM ubuntu:24.04
 

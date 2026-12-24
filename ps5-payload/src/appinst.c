@@ -308,7 +308,7 @@ int ps5_install_media_tile(const char *fallback_url, int force_reinstall) {
     char launch_url[600];
 
     if (localeshop_load_server_url(base_url, sizeof(base_url), fallback_url) != 0) {
-        return -1;
+        snprintf(base_url, sizeof(base_url), "http://127.0.0.1:12810/");
     }
 
     if (strchr(base_url, '?')) {

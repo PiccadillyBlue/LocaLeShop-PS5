@@ -1,6 +1,7 @@
-/* LocaLeShop-PS5 — eShop Web UI + DualSense / PS5 WebKit Compatible Navigation */
+/* LocaLeShop-PS5 — Unified eShop Web UI (Standalone PS5 SMB/USB + Optional LAN Server) */
 
 var state = {
+  mode: "server", // "ps5-standalone" or "server"
   items: [],
   filtered: [],
   category: "ALL",
@@ -9,6 +10,8 @@ var state = {
   selectedIndex: -1,
   activePkg: null,
   config: null,
+  draftSmbShares: [],
+  draftRemoteServers: [],
   tvMode: false,
   lastDaemonErrorShown: "",
 };
@@ -54,6 +57,19 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+function setMode(mode) {
+  state.mode = mode === "ps5-standalone" ? "ps5-standalone" : "server";
+  if (state.mode === "ps5-standalone") {
+    document.body.classList.add("standalone-mode");
+    $("emptyStateText").innerHTML =
+      "Add an <strong>SMB share</strong>, plug in a USB drive (<code>/mnt/usb0</code>), or scan your LAN for an optional LocaLeShop server in <strong>Settings</strong>.";
+  } else {
+    document.body.classList.remove("standalone-mode");
+    $("emptyStateText").innerHTML =
+      "Add your PlayStation <code>.pkg</code> folder in <strong>Settings</strong> and click <strong>Rescan</strong>.";
+  }
+}
+
 function detectInitialTvMode() {
   var isPs5 = /PlayStation\s*5/i.test(navigator.userAgent || "");
   var hasTvParam = /[?&]tv=1(&|$)/.test(window.location.search || "");
@@ -74,8 +90,23 @@ function setTvMode(enabled) {
 function loadCatalog() {
   return api("/api/catalog")
     .then(function (data) {
+      if (data.mode) setMode(data.mode);
       state.items = data.items || [];
-      $("serverUrlLabel").textContent = "Server: " + data.server_url;
+      if (state.mode === "ps5-standalone") {
+        var lanIp =
+          state.config && state.config.detected_lan_ip
+            ? state.config.detected_lan_ip
+            : "";
+        var port =
+          state.config && state.config.listen_port
+            ? state.config.listen_port
+            : 12810;
+        $("serverUrlLabel").textContent = lanIp
+          ? "Standalone PS5 • Manage from phone/PC: http://" + lanIp + ":" + port
+          : "Standalone PS5 • " + (data.server_url || "http://127.0.0.1:12810");
+      } else {
+        $("serverUrlLabel").textContent = "Server: " + data.server_url;
+      }
       applyFilters();
       if (state.tvMode && state.filtered.length > 0 && state.selectedIndex < 0) {
         focusCard(0);
@@ -89,7 +120,10 @@ function loadCatalog() {
 function loadConfig() {
   return api("/api/config")
     .then(function (data) {
-      state.config = data.config;
+      state.config = data.config || {};
+      if (state.config.mode) {
+        setMode(state.config.mode);
+      }
     })
     .catch(function (err) {
       console.error(err);
@@ -101,21 +135,28 @@ function refreshPs5Status() {
   var label = $("ps5StatusText");
   return api("/api/ps5/status")
     .then(function (data) {
+      if (data.mode) setMode(data.mode);
       if (data.online) {
         pill.className = "status-pill online";
         var task = data.task_status || {};
         if (task.state === "installing") {
           label.textContent = "PS5: Queuing...";
+        } else if (state.mode === "ps5-standalone") {
+          label.textContent = "PS5 Standalone (SMB + Local)";
         } else {
           label.textContent = "PS5 Online (" + data.backend + ")";
         }
-        if (task.state === "error" && task.last_rc_hex && task.last_rc_hex !== "0x00000000") {
+        if (
+          task.state === "error" &&
+          task.last_rc_hex &&
+          task.last_rc_hex !== "0x00000000"
+        ) {
           var key = task.last_rc_hex + ":" + (task.last_title || "");
           if (state.lastDaemonErrorShown !== key) {
             state.lastDaemonErrorShown = key;
             var hint =
               task.last_rc_hex === "0x80431068"
-                ? " (HTTP timeout — check firewall on port 8095)"
+                ? " (HTTP timeout — check firewall or network reachability)"
                 : "";
             showToast(
               "PS5 reported install error " + task.last_rc_hex + hint,
@@ -198,6 +239,7 @@ function applyFilters() {
       item.title.toLowerCase().indexOf(q) !== -1 ||
       (item.title_id || "").toLowerCase().indexOf(q) !== -1 ||
       (item.content_id || "").toLowerCase().indexOf(q) !== -1 ||
+      (item.source_label || "").toLowerCase().indexOf(q) !== -1 ||
       item.filename.toLowerCase().indexOf(q) !== -1
     );
   });
@@ -241,7 +283,7 @@ function renderGrid() {
     .map(function (item, idx) {
       var art = item.has_icon
         ? '<img src="' +
-          item.icon_url +
+          escapeHtml(item.icon_url) +
           '" alt="' +
           escapeHtml(item.title) +
           '" loading="lazy" />'
@@ -254,6 +296,9 @@ function renderGrid() {
           "</div>" +
           "</div>";
       var platClass = item.platform === "PS5" ? "pill pill-ps5" : "pill";
+      var sourceRow = item.source_label
+        ? '<div class="pkg-source-row">' + escapeHtml(item.source_label) + "</div>"
+        : "";
       return (
         '<article class="pkg-card" role="listitem" tabindex="0" data-index="' +
         idx +
@@ -283,6 +328,7 @@ function renderGrid() {
         escapeHtml(item.size_human) +
         "</span>" +
         "</div>" +
+        sourceRow +
         "</div>" +
         "</article>"
       );
@@ -323,12 +369,23 @@ function openDetail(item) {
   $("detailSubtitle").textContent = item.content_id || item.filename;
 
   var badges = [item.platform, item.category, item.region].filter(Boolean);
-  $("detailBadges").innerHTML = badges
+  var badgeHtml = badges
     .map(function (b, i) {
       var cls = i === 0 && b === "PS5" ? "pill pill-ps5" : "pill";
       return '<span class="' + cls + '">' + escapeHtml(b) + "</span>";
     })
     .join("");
+  if (item.source_label) {
+    var scls =
+      item.source_kind === "smb"
+        ? "pill pill-smb"
+        : item.source_kind === "server"
+        ? "pill pill-server"
+        : "pill pill-local";
+    badgeHtml +=
+      '<span class="' + scls + '">' + escapeHtml(item.source_label) + "</span>";
+  }
+  $("detailBadges").innerHTML = badgeHtml;
 
   var meta = [
     ["Title ID", item.title_id || "\u2014"],
@@ -337,6 +394,9 @@ function openDetail(item) {
     ["Size", item.size_human],
     ["Filename", item.filename],
   ];
+  if (item.source_label) {
+    meta.push(["Source", item.source_label]);
+  }
   $("detailMetaGrid").innerHTML = meta
     .map(function (pair) {
       return (
@@ -368,16 +428,250 @@ function closeModal(id) {
   }
 }
 
+// ---- Standalone SMB & Remote Server Settings UI ----
+function renderSmbShareList() {
+  var list = $("smbShareList");
+  if (!state.draftSmbShares.length) {
+    list.innerHTML =
+      '<div class="muted" style="font-size:0.82rem;">No SMB shares added yet. Add your PC or NAS share below.</div>';
+    return;
+  }
+  list.innerHTML = state.draftSmbShares
+    .map(function (sh, idx) {
+      var uri =
+        "smb://" +
+        sh.host +
+        "/" +
+        sh.share +
+        (sh.path ? "/" + sh.path : "");
+      var auth = sh.user ? "User: " + sh.user : "Guest / Anonymous";
+      return (
+        '<div class="source-item">' +
+        '<div class="source-item-info">' +
+        '<div class="source-item-title">' +
+        '<input type="checkbox" data-smb-toggle="' +
+        idx +
+        '" ' +
+        (sh.enabled !== false ? "checked" : "") +
+        " />" +
+        "<span>" +
+        escapeHtml(sh.name || sh.host + "/" + sh.share) +
+        "</span>" +
+        "</div>" +
+        '<div class="source-item-sub mono">' +
+        escapeHtml(uri) +
+        " &bull; " +
+        escapeHtml(auth) +
+        "</div>" +
+        "</div>" +
+        '<div class="source-item-actions">' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-smb-test="' +
+        idx +
+        '">Test</button>' +
+        '<button type="button" class="btn btn-danger btn-sm" data-smb-del="' +
+        idx +
+        '">Remove</button>' +
+        "</div>" +
+        "</div>"
+      );
+    })
+    .join("");
+
+  var toggles = list.querySelectorAll("[data-smb-toggle]");
+  for (var i = 0; i < toggles.length; i++) {
+    toggles[i].addEventListener("change", function (e) {
+      var idx = Number(e.target.getAttribute("data-smb-toggle"));
+      state.draftSmbShares[idx].enabled = !!e.target.checked;
+    });
+  }
+  var tests = list.querySelectorAll("[data-smb-test]");
+  for (var j = 0; j < tests.length; j++) {
+    tests[j].addEventListener("click", function (e) {
+      var idx = Number(e.target.getAttribute("data-smb-test"));
+      testSmbShareObj(state.draftSmbShares[idx], e.target);
+    });
+  }
+  var dels = list.querySelectorAll("[data-smb-del]");
+  for (var k = 0; k < dels.length; k++) {
+    dels[k].addEventListener("click", function (e) {
+      var idx = Number(e.target.getAttribute("data-smb-del"));
+      state.draftSmbShares.splice(idx, 1);
+      renderSmbShareList();
+    });
+  }
+}
+
+function renderRemoteServerList() {
+  var list = $("remoteServerList");
+  if (!state.draftRemoteServers.length) {
+    list.innerHTML =
+      '<div class="muted" style="font-size:0.82rem;">No optional LAN servers configured. Click "Scan LAN Now" if you run LocaLeShop server.py on a PC/NAS.</div>';
+    return;
+  }
+  list.innerHTML = state.draftRemoteServers
+    .map(function (srv, idx) {
+      var badge = srv.online
+        ? '<span class="pill pill-server">Online' +
+          (srv.pkg_count ? " (" + srv.pkg_count + " PKGs)" : "") +
+          "</span>"
+        : '<span class="pill">Saved</span>';
+      return (
+        '<div class="source-item">' +
+        '<div class="source-item-info">' +
+        '<div class="source-item-title">' +
+        '<input type="checkbox" data-rem-toggle="' +
+        idx +
+        '" ' +
+        (srv.enabled !== false ? "checked" : "") +
+        " />" +
+        "<span>" +
+        escapeHtml(srv.name || srv.url) +
+        "</span>" +
+        badge +
+        "</div>" +
+        '<div class="source-item-sub mono">' +
+        escapeHtml(srv.url) +
+        "</div>" +
+        "</div>" +
+        '<div class="source-item-actions">' +
+        '<a class="btn btn-secondary btn-sm" href="' +
+        escapeHtml(srv.url) +
+        '" target="_blank">Open</a>' +
+        '<button type="button" class="btn btn-danger btn-sm" data-rem-del="' +
+        idx +
+        '">Remove</button>' +
+        "</div>" +
+        "</div>"
+      );
+    })
+    .join("");
+
+  var toggles = list.querySelectorAll("[data-rem-toggle]");
+  for (var i = 0; i < toggles.length; i++) {
+    toggles[i].addEventListener("change", function (e) {
+      var idx = Number(e.target.getAttribute("data-rem-toggle"));
+      state.draftRemoteServers[idx].enabled = !!e.target.checked;
+    });
+  }
+  var dels = list.querySelectorAll("[data-rem-del]");
+  for (var j = 0; j < dels.length; j++) {
+    dels[j].addEventListener("click", function (e) {
+      var idx = Number(e.target.getAttribute("data-rem-del"));
+      state.draftRemoteServers.splice(idx, 1);
+      renderRemoteServerList();
+    });
+  }
+}
+
+function readNewSmbForm() {
+  var host = $("newSmbHost").value.trim();
+  var share = $("newSmbShare").value.trim().replace(/^\/+|\/+$/g, "");
+  var path = $("newSmbPath").value.trim().replace(/^\/+|\/+$/g, "");
+  var name = $("newSmbName").value.trim();
+  var user = $("newSmbUser").value.trim();
+  var password = $("newSmbPass").value;
+  var domain = $("newSmbDomain").value.trim();
+
+  // Convenience: allow pasting "smb://192.168.1.10/Games/PS5" into Host box
+  if (/^smb2?:\/\//i.test(host)) {
+    var stripped = host.replace(/^smb2?:\/\//i, "");
+    var parts = stripped.split("/");
+    host = parts[0] || "";
+    if (!share && parts[1]) share = parts[1];
+    if (!path && parts.length > 2) path = parts.slice(2).join("/");
+  }
+
+  return {
+    id: "",
+    name: name || (host && share ? host + "/" + share : ""),
+    host: host,
+    share: share,
+    path: path,
+    user: user,
+    password: password,
+    domain: domain,
+    enabled: true,
+  };
+}
+
+function testSmbShareObj(sh, btn) {
+  if (!sh.host || !sh.share) {
+    showToast("Enter both SMB Server IP and Share Name first", "err");
+    return;
+  }
+  var orig = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Testing...";
+  }
+  api("/api/smb/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(sh),
+  })
+    .then(function (res) {
+      showToast(res.message || "SMB share connected!", "ok", 4500);
+    })
+    .catch(function (err) {
+      showToast("SMB test failed: " + err.message, "err", 6500);
+    })
+    .then(function () {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
+}
+
 function openSettings() {
   var cfg = state.config || {};
-  $("cfgPs5Ip").value = cfg.ps5_ip || "";
-  $("cfgBackend").value = cfg.backend || "localeshop-daemon";
-  $("cfgDaemonPort").value =
-    cfg.daemon_port !== undefined ? cfg.daemon_port : 12810;
-  $("cfgDpiPort").value = cfg.dpi_port !== undefined ? cfg.dpi_port : 12800;
-  $("cfgElfPort").value = cfg.elfldr_port !== undefined ? cfg.elfldr_port : 9021;
-  $("cfgHostIp").value = cfg.host_ip_override || "";
-  $("cfgDirs").value = (cfg.directories || []).join("\n");
+  if (state.mode === "ps5-standalone") {
+    $("settingsTitle").textContent = "PS5 Standalone Settings";
+    $("serverSettingsSection").classList.add("hidden");
+    $("standaloneSettingsSection").classList.remove("hidden");
+
+    state.draftSmbShares = (cfg.smb_shares || []).map(function (s) {
+      return {
+        id: s.id || "",
+        name: s.name || "",
+        host: s.host || "",
+        share: s.share || "",
+        path: s.path || "",
+        user: s.user || "",
+        password: s.password || "",
+        domain: s.domain || "",
+        enabled: s.enabled !== false,
+      };
+    });
+    state.draftRemoteServers = (cfg.remote_servers || []).map(function (r) {
+      return {
+        url: r.url || "",
+        name: r.name || "",
+        enabled: r.enabled !== false,
+        auto_discovered: !!r.auto_discovered,
+        pkg_count: r.pkg_count || 0,
+        online: !!r.online,
+      };
+    });
+    $("cfgAutoDiscover").checked = cfg.auto_discover_servers !== false;
+    $("cfgLocalDirs").value = (cfg.local_dirs || []).join("\n");
+    $("cfgStreamHostOverride").value = cfg.stream_host_override || "";
+    renderSmbShareList();
+    renderRemoteServerList();
+  } else {
+    $("settingsTitle").textContent = "Server Settings";
+    $("standaloneSettingsSection").classList.add("hidden");
+    $("serverSettingsSection").classList.remove("hidden");
+
+    $("cfgPs5Ip").value = cfg.ps5_ip || "";
+    $("cfgBackend").value = cfg.backend || "localeshop-daemon";
+    $("cfgDaemonPort").value =
+      cfg.daemon_port !== undefined ? cfg.daemon_port : 12810;
+    $("cfgDpiPort").value = cfg.dpi_port !== undefined ? cfg.dpi_port : 12800;
+    $("cfgElfPort").value = cfg.elfldr_port !== undefined ? cfg.elfldr_port : 9021;
+    $("cfgHostIp").value = cfg.host_ip_override || "";
+    $("cfgDirs").value = (cfg.directories || []).join("\n");
+  }
   $("settingsModal").classList.remove("hidden");
 }
 
@@ -420,7 +714,12 @@ function pushPayload() {
   })
     .then(function (res) {
       showToast(
-        "Sent " + res.result.elf + " (" + res.result.bytes_sent + " B) to " + res.result.target,
+        "Sent " +
+          res.result.elf +
+          " (" +
+          res.result.bytes_sent +
+          " B) to " +
+          res.result.target,
         "ok"
       );
       setTimeout(refreshPs5Status, 1500);
@@ -569,19 +868,15 @@ function pollGamepad() {
       handleNavDirection(0, -1);
       lastPadAction = now;
     } else if (isPressed(pad, 4)) {
-      // L1: previous category tab
       cycleCategoryTab(-1);
       lastPadAction = now + 120;
     } else if (isPressed(pad, 5)) {
-      // R1: next category tab
       cycleCategoryTab(1);
       lastPadAction = now + 120;
     } else if (isPressed(pad, 3)) {
-      // Triangle: rescan library
       $("rescanBtn").click();
       lastPadAction = now + 350;
     } else if (isPressed(pad, 0)) {
-      // Cross (X)
       if (!$("detailModal").classList.contains("hidden")) {
         triggerInstall();
       } else if (state.filtered.length) {
@@ -590,7 +885,6 @@ function pollGamepad() {
       }
       lastPadAction = now + 220;
     } else if (isPressed(pad, 1)) {
-      // Circle (O)
       closeModal("detailModal");
       closeModal("settingsModal");
       lastPadAction = now + 180;
@@ -624,15 +918,114 @@ $("sortSelect").addEventListener("change", function (e) {
 });
 
 $("rescanBtn").addEventListener("click", function () {
+  var btn = $("rescanBtn");
+  btn.disabled = true;
+  btn.textContent = "Scanning...";
   api("/api/rescan", { method: "POST" })
     .then(function (res) {
-      return loadCatalog().then(function () {
+      return loadConfig().then(loadCatalog).then(function () {
         showToast("Rescanned library: " + res.count + " packages found", "ok");
       });
     })
     .catch(function (err) {
       showToast("Rescan failed: " + err.message, "err");
+    })
+    .then(function () {
+      btn.disabled = false;
+      btn.textContent = "Rescan";
     });
+});
+
+$("testSmbBtn").addEventListener("click", function () {
+  testSmbShareObj(readNewSmbForm(), $("testSmbBtn"));
+});
+
+$("addSmbBtn").addEventListener("click", function () {
+  var sh = readNewSmbForm();
+  if (!sh.host || !sh.share) {
+    showToast("Enter Server IP and Share Name to add an SMB share", "err");
+    return;
+  }
+  state.draftSmbShares.push(sh);
+  $("newSmbHost").value = "";
+  $("newSmbShare").value = "";
+  $("newSmbPath").value = "";
+  $("newSmbName").value = "";
+  $("newSmbUser").value = "";
+  $("newSmbPass").value = "";
+  $("newSmbDomain").value = "";
+  renderSmbShareList();
+  showToast("Added SMB share — click 'Save & Rescan' to index it", "ok");
+});
+
+$("discoverServersBtn").addEventListener("click", function () {
+  var btn = $("discoverServersBtn");
+  btn.disabled = true;
+  btn.textContent = "Scanning LAN...";
+  api("/api/servers/discover", { method: "POST" })
+    .then(function (res) {
+      var found = res.servers || [];
+      for (var i = 0; i < found.length; i++) {
+        var f = found[i];
+        var exists = false;
+        for (var j = 0; j < state.draftRemoteServers.length; j++) {
+          if (state.draftRemoteServers[j].url === f.url) {
+            state.draftRemoteServers[j].online = true;
+            state.draftRemoteServers[j].pkg_count = f.pkg_count || 0;
+            exists = true;
+            break;
+          }
+        }
+        if (!exists) {
+          state.draftRemoteServers.push({
+            url: f.url,
+            name: f.name || f.url,
+            enabled: true,
+            auto_discovered: true,
+            pkg_count: f.pkg_count || 0,
+            online: true,
+          });
+        }
+      }
+      renderRemoteServerList();
+      if (found.length > 0) {
+        showToast(
+          "Found " + found.length + " LocaLeShop server(s) on LAN!",
+          "ok"
+        );
+      } else {
+        showToast("No LocaLeShop servers replied on LAN (UDP 12811)", "info");
+      }
+    })
+    .catch(function (err) {
+      showToast("LAN discovery failed: " + err.message, "err");
+    })
+    .then(function () {
+      btn.disabled = false;
+      btn.textContent = "Scan LAN Now";
+    });
+});
+
+$("addRemoteBtn").addEventListener("click", function () {
+  var raw = $("newRemoteUrl").value.trim().replace(/\/+$/, "");
+  if (!raw) return;
+  if (!/^https?:\/\//i.test(raw)) raw = "http://" + raw;
+  for (var i = 0; i < state.draftRemoteServers.length; i++) {
+    if (state.draftRemoteServers[i].url === raw) {
+      showToast("Server already in list", "info");
+      return;
+    }
+  }
+  state.draftRemoteServers.push({
+    url: raw,
+    name: raw.replace(/^https?:\/\//i, ""),
+    enabled: true,
+    auto_discovered: false,
+    pkg_count: 0,
+    online: false,
+  });
+  $("newRemoteUrl").value = "";
+  renderRemoteServerList();
 });
 
 $("ps5StatusPill").addEventListener("click", refreshPs5Status);
@@ -677,16 +1070,41 @@ for (var c = 0; c < closeNodes.length; c++) {
 
 $("settingsForm").addEventListener("submit", function (e) {
   e.preventDefault();
-  var dirs = $("cfgDirs")
-    .value.split(/\r?\n/)
-    .map(function (s) {
-      return s.trim();
-    })
-    .filter(Boolean);
-  api("/api/config", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  var payload;
+  if (state.mode === "ps5-standalone") {
+    // If the user typed a share in the Add form without clicking Add, include it!
+    var pendingSmb = readNewSmbForm();
+    if (pendingSmb.host && pendingSmb.share) {
+      state.draftSmbShares.push(pendingSmb);
+      $("newSmbHost").value = "";
+      $("newSmbShare").value = "";
+      $("newSmbPath").value = "";
+      $("newSmbName").value = "";
+      $("newSmbUser").value = "";
+      $("newSmbPass").value = "";
+      $("newSmbDomain").value = "";
+    }
+    var localDirs = $("cfgLocalDirs")
+      .value.split(/\r?\n/)
+      .map(function (s) {
+        return s.trim();
+      })
+      .filter(Boolean);
+    payload = {
+      auto_discover_servers: !!$("cfgAutoDiscover").checked,
+      stream_host_override: $("cfgStreamHostOverride").value.trim(),
+      local_dirs: localDirs,
+      smb_shares: state.draftSmbShares,
+      remote_servers: state.draftRemoteServers,
+    };
+  } else {
+    var dirs = $("cfgDirs")
+      .value.split(/\r?\n/)
+      .map(function (s) {
+        return s.trim();
+      })
+      .filter(Boolean);
+    payload = {
       ps5_ip: $("cfgPs5Ip").value.trim(),
       backend: $("cfgBackend").value,
       daemon_port: Number($("cfgDaemonPort").value || 12810),
@@ -694,7 +1112,13 @@ $("settingsForm").addEventListener("submit", function (e) {
       elfldr_port: Number($("cfgElfPort").value || 9021),
       host_ip_override: $("cfgHostIp").value.trim(),
       directories: dirs,
-    }),
+    };
+  }
+
+  api("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   })
     .then(function (res) {
       state.config = res.config;

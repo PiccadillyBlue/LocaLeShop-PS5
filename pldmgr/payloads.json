@@ -1,0 +1,32 @@
+{
+  "name": "LocaLeShop-PS5",
+  "icons_url": "icons.json",
+  "payloads": [
+    {
+      "id": "localeshop-daemon",
+      "name": "LocaLeShop-PS5 (All-in-One)",
+      "filename": "localeshop-daemon.elf",
+      "url": "https://github.com/PiccadillyBlue/LocaLeShop-PS5/releases/latest/download/localeshop-daemon.elf",
+      "description": "All-in-one PS5 eShop & PKG stream-installer on port 12810. Browse and stream-install PS5/PS4 PKGs directly from SMB2/3 shares, USB/local storage, or optional LAN servers into PS5 Downloads/Uploads.",
+      "version": "v2.0.0",
+      "last_update": "2026-12-24",
+      "category": "Networking & Servers",
+      "author": "PiccadillyBlue",
+      "icon_key": "localeshop",
+      "checksum": "2b04c8975dcc6cd9f74c85b5c0db49a08a595fab8ae23609435c4e7c3bfd8dc4"
+    },
+    {
+      "id": "localeshop-browser",
+      "name": "LocaLeShop-PS5 Launcher",
+      "filename": "localeshop-browser.elf",
+      "url": "https://github.com/PiccadillyBlue/LocaLeShop-PS5/releases/latest/download/localeshop-browser.elf",
+      "description": "One-click launcher that starts the all-in-one LocaLeShop daemon if not already running and opens the PS5 Web Browser to the 10-foot TV eShop UI.",
+      "version": "v2.0.0",
+      "last_update": "2026-12-24",
+      "category": "Utilities & Tools",
+      "author": "PiccadillyBlue",
+      "icon_key": "localeshop",
+      "checksum": "29e07f96404a9f0c24c3b989b8a6e99fc366bf551081dc3b143cc30dbc319291"
+    }
+  ]
+}

@@ -33,21 +33,21 @@
     <div class="topbar-actions">
       <button id="ps5StatusPill" class="status-pill offline" title="Click to refresh PS5 status">
         <span class="dot"></span>
-        <span id="ps5StatusText">PS5: Not Configured</span>
+        <span id="ps5StatusText">PS5: Checking...</span>
       </button>
-      <button id="openOnPs5Btn" class="btn btn-secondary pc-only" title="Launch this Web UI inside the PS5 Web Browser">
+      <button id="openOnPs5Btn" class="btn btn-secondary pc-only server-only" title="Launch this Web UI inside the PS5 Web Browser">
         Open on PS5
       </button>
-      <button id="pushPayloadBtn" class="btn btn-secondary pc-only" title="Send localeshop-daemon.elf to PS5 elfldr">
+      <button id="pushPayloadBtn" class="btn btn-secondary pc-only server-only" title="Send localeshop-daemon.elf to PS5 elfldr">
         Push Payload
       </button>
       <button id="tvModeBtn" class="btn btn-secondary" title="Toggle 10-foot TV / Console Mode">
         TV Mode
       </button>
-      <button id="rescanBtn" class="btn btn-secondary" title="Rescan PKG directories">
+      <button id="rescanBtn" class="btn btn-secondary" title="Rescan PKG sources">
         Rescan
       </button>
-      <button id="settingsBtn" class="btn btn-primary" title="Configure PS5 IP & PKG folders">
+      <button id="settingsBtn" class="btn btn-primary" title="Configure SMB shares, folders & LAN servers">
         Settings
       </button>
     </div>
@@ -56,7 +56,7 @@
   <section id="transfersBar" class="transfers-bar hidden" aria-live="polite">
     <div class="transfers-header">
       <span class="pulse-dot"></span>
-      <strong>Live LAN Stream</strong>
+      <strong>Live Stream</strong>
     </div>
     <div id="transfersList" class="transfers-list"></div>
   </section>
@@ -96,7 +96,7 @@
 
     <div id="emptyState" class="empty-state hidden">
       <h2>No `.pkg` files found</h2>
-      <p>Add your PlayStation `.pkg` folder in <strong>Settings</strong> and click <strong>Rescan</strong>.</p>
+      <p id="emptyStateText">Add your PlayStation `.pkg` folder in <strong>Settings</strong> and click <strong>Rescan</strong>.</p>
       <button id="emptySettingsBtn" class="btn btn-primary">Open Settings</button>
     </div>
   </main>
@@ -122,7 +122,7 @@
         <div class="meta-grid" id="detailMetaGrid"></div>
 
         <div class="stream-url-box">
-          <label>LAN Stream URL</label>
+          <label>Stream URL</label>
           <div class="stream-url-row">
             <input id="detailStreamUrl" type="text" readonly class="mono" />
             <button id="copyUrlBtn" class="btn btn-secondary">Copy</button>
@@ -146,44 +146,129 @@
     <div class="modal-backdrop" data-close="settingsModal"></div>
     <div class="modal-card settings-card">
       <button class="modal-close" data-close="settingsModal" aria-label="Close">&times;</button>
-      <h2>Settings</h2>
+      <h2 id="settingsTitle">Settings</h2>
+
+      <!-- Mode A: Optional PC/NAS Server Mode Settings -->
       <form id="settingsForm" class="settings-form">
-        <div class="form-row">
-          <label for="cfgPs5Ip">PS5 IP Address</label>
-          <input id="cfgPs5Ip" type="text" placeholder="192.168.1.50" />
-        </div>
-
-        <div class="form-row">
-          <label for="cfgBackend">PS5 Installer Backend</label>
-          <select id="cfgBackend">
-            <option value="localeshop-daemon">LocaLeShop Standalone PS5 Payload (libSceAppInstUtil, port 12810)</option>
-            <option value="etahen-dpi">etaHEN Direct Package Installer v2 (port 12800)</option>
-          </select>
-        </div>
-
-        <div class="form-grid-3">
+        <div id="serverSettingsSection">
           <div class="form-row">
-            <label for="cfgDaemonPort">Daemon Port</label>
-            <input id="cfgDaemonPort" type="number" value="12810" />
+            <label for="cfgPs5Ip">PS5 IP Address</label>
+            <input id="cfgPs5Ip" type="text" placeholder="192.168.1.50" />
           </div>
+
           <div class="form-row">
-            <label for="cfgDpiPort">DPI v2 Port</label>
-            <input id="cfgDpiPort" type="number" value="12800" />
+            <label for="cfgBackend">PS5 Installer Backend</label>
+            <select id="cfgBackend">
+              <option value="localeshop-daemon">LocaLeShop Standalone PS5 Payload (libSceAppInstUtil, port 12810)</option>
+              <option value="etahen-dpi">etaHEN Direct Package Installer v2 (port 12800)</option>
+            </select>
           </div>
+
+          <div class="form-grid-3">
+            <div class="form-row">
+              <label for="cfgDaemonPort">Daemon Port</label>
+              <input id="cfgDaemonPort" type="number" value="12810" />
+            </div>
+            <div class="form-row">
+              <label for="cfgDpiPort">DPI v2 Port</label>
+              <input id="cfgDpiPort" type="number" value="12800" />
+            </div>
+            <div class="form-row">
+              <label for="cfgElfPort">ELF Loader Port</label>
+              <input id="cfgElfPort" type="number" value="9021" />
+            </div>
+          </div>
+
           <div class="form-row">
-            <label for="cfgElfPort">ELF Loader Port</label>
-            <input id="cfgElfPort" type="number" value="9021" />
+            <label for="cfgHostIp">PC LAN IP Override <span class="muted">(optional — auto-detected if blank)</span></label>
+            <input id="cfgHostIp" type="text" placeholder="Auto-detect" />
+          </div>
+
+          <div class="form-row">
+            <label for="cfgDirs">PKG Library Folders <span class="muted">(one path per line)</span></label>
+            <textarea id="cfgDirs" rows="4" placeholder="D:\PS5_PKGs"></textarea>
           </div>
         </div>
 
-        <div class="form-row">
-          <label for="cfgHostIp">PC LAN IP Override <span class="muted">(optional — auto-detected if blank)</span></label>
-          <input id="cfgHostIp" type="text" placeholder="Auto-detect" />
-        </div>
+        <!-- Mode B: All-in-One Standalone PS5 Mode Settings (SMB + USB + Optional LAN Servers) -->
+        <div id="standaloneSettingsSection" class="hidden">
+          <div class="settings-section">
+            <div class="section-head">
+              <h3>SMB2 / SMB3 Network Shares</h3>
+              <span class="muted">Stream PKGs directly from Windows, Samba, or NAS</span>
+            </div>
+            <div id="smbShareList" class="source-list"></div>
 
-        <div class="form-row">
-          <label for="cfgDirs">PKG Library Folders <span class="muted">(one path per line)</span></label>
-          <textarea id="cfgDirs" rows="4" placeholder="D:\PS5_PKGs"></textarea>
+            <div class="add-box">
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="newSmbHost">Server IP / Hostname</label>
+                  <input id="newSmbHost" type="text" placeholder="192.168.1.10" />
+                </div>
+                <div class="form-row">
+                  <label for="newSmbShare">Share Name</label>
+                  <input id="newSmbShare" type="text" placeholder="Games" />
+                </div>
+              </div>
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="newSmbPath">Subfolder <span class="muted">(optional)</span></label>
+                  <input id="newSmbPath" type="text" placeholder="PS5/PKGs" />
+                </div>
+                <div class="form-row">
+                  <label for="newSmbName">Display Label <span class="muted">(optional)</span></label>
+                  <input id="newSmbName" type="text" placeholder="Living Room NAS" />
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="form-row">
+                  <label for="newSmbUser">Username <span class="muted">(blank = Guest)</span></label>
+                  <input id="newSmbUser" type="text" placeholder="Guest" autocomplete="off" />
+                </div>
+                <div class="form-row">
+                  <label for="newSmbPass">Password</label>
+                  <input id="newSmbPass" type="password" placeholder="Optional" autocomplete="off" />
+                </div>
+                <div class="form-row">
+                  <label for="newSmbDomain">Domain / Workgroup</label>
+                  <input id="newSmbDomain" type="text" placeholder="Optional" />
+                </div>
+              </div>
+              <div class="inline-actions">
+                <button type="button" id="testSmbBtn" class="btn btn-secondary">Test Share</button>
+                <button type="button" id="addSmbBtn" class="btn btn-primary">Add SMB Share</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="section-head">
+              <h3>Optional LocaLeShop LAN Servers</h3>
+              <button type="button" id="discoverServersBtn" class="btn btn-secondary btn-sm">Scan LAN Now</button>
+            </div>
+            <label class="checkbox-row">
+              <input id="cfgAutoDiscover" type="checkbox" checked />
+              <span>Automatically search LAN for LocaLeShop servers (UDP 12811) on rescan</span>
+            </label>
+            <div id="remoteServerList" class="source-list"></div>
+            <div class="stream-url-row">
+              <input id="newRemoteUrl" type="text" placeholder="http://192.168.1.10:8095" />
+              <button type="button" id="addRemoteBtn" class="btn btn-secondary">Add Server</button>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="section-head">
+              <h3>Local &amp; USB Folders on PS5</h3>
+            </div>
+            <div class="form-row">
+              <textarea id="cfgLocalDirs" rows="3" placeholder="/mnt/usb0&#10;/mnt/usb1&#10;/data/pkg"></textarea>
+            </div>
+            <div class="form-row">
+              <label for="cfgStreamHostOverride">Loopback / Stream Host Override <span class="muted">(blank = 127.0.0.1)</span></label>
+              <input id="cfgStreamHostOverride" type="text" placeholder="127.0.0.1" />
+            </div>
+          </div>
         </div>
 
         <div class="form-actions">

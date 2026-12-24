@@ -1,0 +1,533 @@
+/*
+ * LocaLeShop-PS5 — libsmb2 Client Wrapper for PS5 Standalone Mode.
+ *
+ * Handles:
+ *   - SMB2 / SMB3 connections (anonymous, guest fallback, NTLMv2 user/pass/domain)
+ *   - Recursive share scanning with metadata/icon cache short-circuiting
+ *   - Direct positioned reads for PKG header parsing & artwork slices
+ *   - High-throughput chunked SMB -> HTTP socket Range streaming (zero disk copy)
+ */
+
+#include "smb_client.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <smb2/smb2.h>
+#include <smb2/libsmb2.h>
+
+#define SMB_MAX_SCAN_DEPTH   6
+#define SMB_STREAM_CHUNK_MAX (512 * 1024)
+#define SMB_TIMEOUT_SECS     15
+
+static pthread_mutex_t g_rng_mtx = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_rng_state = 0;
+
+static int ps5_smb_random_provider(void *buf, size_t len) {
+    uint8_t *out = (uint8_t *)buf;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd >= 0) {
+        size_t got = 0;
+        while (got < len) {
+            ssize_t n = read(fd, out + got, len - got);
+            if (n > 0) {
+                got += (size_t)n;
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        close(fd);
+        if (got == len) {
+            return 0;
+        }
+    }
+
+    /* Fallback xorshift64* seeded from monotonic clock + pid if /dev/urandom unavailable */
+    pthread_mutex_lock(&g_rng_mtx);
+    if (g_rng_state == 0) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        g_rng_state = ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec ^ ((uint64_t)getpid() * 0x9e3779b97f4a7c15ULL);
+        if (g_rng_state == 0) g_rng_state = 0x2545f4914f6cdd1dULL;
+    }
+    for (size_t i = 0; i < len; i++) {
+        uint64_t x = g_rng_state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        g_rng_state = x;
+        out[i] = (uint8_t)((x * 0x2545F4914F6CDD1DULL) >> 56);
+    }
+    pthread_mutex_unlock(&g_rng_mtx);
+    return 0;
+}
+
+void smb_client_init(void) {
+    smb2_set_random_provider(ps5_smb_random_provider);
+}
+
+static void normalize_smb_path(const char *in, char *out, size_t out_sz) {
+    if (!in || !out || out_sz == 0) return;
+    while (*in == '/' || *in == '\\') in++;
+    size_t j = 0;
+    for (size_t i = 0; in[i] && j + 1 < out_sz; i++) {
+        char c = (in[i] == '\\') ? '/' : in[i];
+        if (c == '/' && j > 0 && out[j - 1] == '/') continue;
+        out[j++] = c;
+    }
+    while (j > 0 && out[j - 1] == '/') j--;
+    out[j] = '\0';
+}
+
+static int ends_with_pkg(const char *name) {
+    if (!name) return 0;
+    size_t len = strlen(name);
+    if (len < 4) return 0;
+    return tolower((unsigned char)name[len - 4]) == '.' &&
+           tolower((unsigned char)name[len - 3]) == 'p' &&
+           tolower((unsigned char)name[len - 2]) == 'k' &&
+           tolower((unsigned char)name[len - 1]) == 'g';
+}
+
+static struct smb2_context *smb_connect_one(
+    const SmbShareConfig *cfg,
+    int guest_fallback,
+    char *err_buf,
+    size_t err_sz
+) {
+    if (!cfg || !cfg->host[0] || !cfg->share[0]) {
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "Missing SMB host or share name");
+        return NULL;
+    }
+
+    struct smb2_context *smb2 = smb2_init_context();
+    if (!smb2) {
+        if (err_buf && err_sz) snprintf(err_buf, err_sz, "smb2_init_context failed (errno=%d)", errno);
+        return NULL;
+    }
+
+    smb2_set_timeout(smb2, SMB_TIMEOUT_SECS);
+    smb2_set_security_mode(smb2, SMB2_NEGOTIATE_SIGNING_ENABLED);
+
+    const char *user_arg = NULL;
+    if (cfg->user[0]) {
+        smb2_set_authentication(smb2, SMB2_SEC_NTLMSSP);
+        smb2_set_user(smb2, cfg->user);
+        smb2_set_password(smb2, cfg->password);
+        if (cfg->domain[0]) {
+            smb2_set_domain(smb2, cfg->domain);
+        }
+        user_arg = cfg->user;
+    } else if (guest_fallback) {
+        smb2_set_authentication(smb2, SMB2_SEC_NTLMSSP);
+        smb2_set_user(smb2, "guest");
+        smb2_set_password(smb2, "");
+        user_arg = "guest";
+    } else {
+        smb2_set_authentication(smb2, SMB2_SEC_NONE);
+        user_arg = "";
+    }
+
+    int rc = smb2_connect_share(smb2, cfg->host, cfg->share, user_arg);
+    if (rc < 0) {
+        if (err_buf && err_sz) {
+            const char *e = smb2_get_error(smb2);
+            snprintf(err_buf, err_sz, "%s", (e && e[0]) ? e : "SMB connect failed");
+        }
+        smb2_destroy_context(smb2);
+        return NULL;
+    }
+
+    return smb2;
+}
+
+static struct smb2_context *smb_connect(const SmbShareConfig *cfg, char *err_buf, size_t err_sz) {
+    struct smb2_context *smb2 = smb_connect_one(cfg, 0, err_buf, err_sz);
+    if (!smb2 && !cfg->user[0]) {
+        /* Many Windows/Samba guest shares expect NTLMSSP user="guest" rather than NULL session */
+        smb2 = smb_connect_one(cfg, 1, err_buf, err_sz);
+    }
+    return smb2;
+}
+
+typedef struct {
+    struct smb2_context *smb2;
+    struct smb2fh *fh;
+    uint32_t max_read;
+} SmbReadCtx;
+
+static ssize_t smb_pkg_pread_cb(void *vctx, uint64_t offset, void *buf, size_t len) {
+    SmbReadCtx *ctx = (SmbReadCtx *)vctx;
+    uint8_t *out = (uint8_t *)buf;
+    size_t done = 0;
+    while (done < len) {
+        uint32_t chunk = (uint32_t)((len - done > ctx->max_read) ? ctx->max_read : (len - done));
+        int n = smb2_pread(ctx->smb2, ctx->fh, out + done, chunk, offset + done);
+        if (n <= 0) {
+            return done > 0 ? (ssize_t)done : -1;
+        }
+        done += (size_t)n;
+    }
+    return (ssize_t)done;
+}
+
+int smb_test_share(const SmbShareConfig *cfg, char *err_buf, size_t err_sz, int *out_entries) {
+    if (out_entries) *out_entries = 0;
+    if (err_buf && err_sz) err_buf[0] = '\0';
+
+    struct smb2_context *smb2 = smb_connect(cfg, err_buf, err_sz);
+    if (!smb2) return -1;
+
+    char root_path[512];
+    normalize_smb_path(cfg->path, root_path, sizeof(root_path));
+
+    struct smb2dir *dir = smb2_opendir(smb2, root_path);
+    if (!dir) {
+        if (err_buf && err_sz) {
+            const char *e = smb2_get_error(smb2);
+            snprintf(err_buf, err_sz, "Opened share, but folder '%s' failed: %s",
+                     root_path, (e && e[0]) ? e : "opendir failed");
+        }
+        smb2_disconnect_share(smb2);
+        smb2_destroy_context(smb2);
+        return -1;
+    }
+
+    int count = 0;
+    struct smb2dirent *ent;
+    while ((ent = smb2_readdir(smb2, dir)) != NULL) {
+        if (strcmp(ent->name, ".") == 0 || strcmp(ent->name, "..") == 0) continue;
+        count++;
+    }
+
+    smb2_closedir(smb2, dir);
+    smb2_disconnect_share(smb2);
+    smb2_destroy_context(smb2);
+
+    if (out_entries) *out_entries = count;
+    return 0;
+}
+
+typedef struct {
+    const SmbShareConfig *cfg;
+    struct smb2_context *smb2;
+    uint32_t max_read;
+    char label[128];
+    SmbPkgFoundCb on_pkg;
+    SmbCacheLookupCb cache_lookup;
+    SmbIconSaveCb on_icon;
+    void *user_ctx;
+} SmbScanState;
+
+static void scan_dir_recursive(SmbScanState *st, const char *rel_dir, int depth) {
+    if (depth > SMB_MAX_SCAN_DEPTH) return;
+
+    struct smb2dir *dir = smb2_opendir(st->smb2, rel_dir);
+    if (!dir) return;
+
+    /* Collect subdirs first so we can close this smb2dir before recursing (low server handle usage) */
+    char **subdirs = NULL;
+    size_t subdir_count = 0;
+    size_t subdir_cap = 0;
+
+    struct smb2dirent *ent;
+    while ((ent = smb2_readdir(st->smb2, dir)) != NULL) {
+        if (!ent->name || strcmp(ent->name, ".") == 0 || strcmp(ent->name, "..") == 0) {
+            continue;
+        }
+
+        char child_path[1024];
+        if (rel_dir[0]) {
+            snprintf(child_path, sizeof(child_path), "%s/%s", rel_dir, ent->name);
+        } else {
+            snprintf(child_path, sizeof(child_path), "%s", ent->name);
+        }
+
+        if (ent->st.smb2_type == SMB2_TYPE_DIRECTORY) {
+            if (depth < SMB_MAX_SCAN_DEPTH) {
+                if (subdir_count >= subdir_cap) {
+                    size_t new_cap = subdir_cap ? subdir_cap * 2 : 16;
+                    char **tmp = (char **)realloc(subdirs, new_cap * sizeof(char *));
+                    if (tmp) {
+                        subdirs = tmp;
+                        subdir_cap = new_cap;
+                    }
+                }
+                if (subdir_count < subdir_cap) {
+                    subdirs[subdir_count++] = strdup(child_path);
+                }
+            }
+            continue;
+        }
+
+        if (ent->st.smb2_type != SMB2_TYPE_FILE || !ends_with_pkg(ent->name)) {
+            continue;
+        }
+
+        char unique_key[1400];
+        snprintf(unique_key, sizeof(unique_key), "smb://%s/%s/%s", st->cfg->host, st->cfg->share, child_path);
+
+        char pkg_id[24];
+        pkg_make_id(unique_key, pkg_id);
+
+        PkgMeta meta;
+        memset(&meta, 0, sizeof(meta));
+
+        int cache_hit = 0;
+        if (st->cache_lookup &&
+            st->cache_lookup(pkg_id, ent->st.smb2_size, (int64_t)ent->st.smb2_mtime, &meta, st->user_ctx) == 0) {
+            cache_hit = 1;
+        }
+
+        if (!cache_hit) {
+            struct smb2fh *fh = smb2_open(st->smb2, child_path, O_RDONLY);
+            if (!fh) {
+                continue;
+            }
+            SmbReadCtx rctx;
+            rctx.smb2 = st->smb2;
+            rctx.fh = fh;
+            rctx.max_read = st->max_read;
+
+            int prc = pkg_parse_from_reader(
+                smb_pkg_pread_cb,
+                &rctx,
+                ent->st.smb2_size,
+                (int64_t)ent->st.smb2_mtime,
+                ent->name,
+                unique_key,
+                &meta
+            );
+
+            /* While handle is open, cache icon0.png right away so UI loads instantly! */
+            if (prc == 0 && meta.has_icon && meta.icon_size > 0 && meta.icon_size <= 2 * 1024 * 1024 && st->on_icon) {
+                uint8_t *icon_buf = (uint8_t *)malloc(meta.icon_size);
+                if (icon_buf) {
+                    if (smb_pkg_pread_cb(&rctx, meta.icon_offset, icon_buf, meta.icon_size) == (ssize_t)meta.icon_size) {
+                        st->on_icon(meta.id, icon_buf, meta.icon_size, st->user_ctx);
+                    }
+                    free(icon_buf);
+                }
+            }
+
+            smb2_close(st->smb2, fh);
+            if (prc != 0) {
+                continue;
+            }
+        }
+
+        meta.source_type = PKG_SRC_SMB;
+        snprintf(meta.share_id, sizeof(meta.share_id), "%s", st->cfg->id);
+        snprintf(meta.smb_rel_path, sizeof(meta.smb_rel_path), "%s", child_path);
+        snprintf(meta.source_label, sizeof(meta.source_label), "%s", st->label);
+
+        if (st->on_pkg) {
+            st->on_pkg(&meta, st->user_ctx);
+        }
+    }
+
+    smb2_closedir(st->smb2, dir);
+
+    for (size_t i = 0; i < subdir_count; i++) {
+        if (subdirs[i]) {
+            scan_dir_recursive(st, subdirs[i], depth + 1);
+            free(subdirs[i]);
+        }
+    }
+    free(subdirs);
+}
+
+int smb_scan_share(
+    const SmbShareConfig *cfg,
+    SmbPkgFoundCb on_pkg,
+    SmbCacheLookupCb cache_lookup,
+    SmbIconSaveCb on_icon,
+    void *user_ctx
+) {
+    if (!cfg || !cfg->enabled || !cfg->host[0] || !cfg->share[0]) {
+        return -1;
+    }
+
+    char err[256];
+    struct smb2_context *smb2 = smb_connect(cfg, err, sizeof(err));
+    if (!smb2) {
+        printf("[smb] Failed connecting to //%s/%s: %s\n", cfg->host, cfg->share, err);
+        return -1;
+    }
+
+    uint32_t max_r = smb2_get_max_read_size(smb2);
+    if (max_r == 0 || max_r > SMB_STREAM_CHUNK_MAX) max_r = SMB_STREAM_CHUNK_MAX;
+    if (max_r < 65536) max_r = 65536;
+
+    SmbScanState st;
+    memset(&st, 0, sizeof(st));
+    st.cfg = cfg;
+    st.smb2 = smb2;
+    st.max_read = max_r;
+    if (cfg->name[0]) {
+        snprintf(st.label, sizeof(st.label), "SMB: %s", cfg->name);
+    } else {
+        snprintf(st.label, sizeof(st.label), "SMB: %s/%s", cfg->host, cfg->share);
+    }
+    st.on_pkg = on_pkg;
+    st.cache_lookup = cache_lookup;
+    st.on_icon = on_icon;
+    st.user_ctx = user_ctx;
+
+    char root_path[512];
+    normalize_smb_path(cfg->path, root_path, sizeof(root_path));
+    scan_dir_recursive(&st, root_path, 0);
+
+    smb2_disconnect_share(smb2);
+    smb2_destroy_context(smb2);
+    return 0;
+}
+
+int smb_read_slice(
+    const SmbShareConfig *cfg,
+    const char *rel_path,
+    uint64_t offset,
+    uint32_t size,
+    uint8_t **out_buf,
+    size_t *out_len
+) {
+    if (!cfg || !rel_path || !out_buf || !out_len || size == 0) return -1;
+    *out_buf = NULL;
+    *out_len = 0;
+
+    char err[256];
+    struct smb2_context *smb2 = smb_connect(cfg, err, sizeof(err));
+    if (!smb2) return -1;
+
+    struct smb2fh *fh = smb2_open(smb2, rel_path, O_RDONLY);
+    if (!fh) {
+        smb2_disconnect_share(smb2);
+        smb2_destroy_context(smb2);
+        return -1;
+    }
+
+    uint32_t max_r = smb2_get_max_read_size(smb2);
+    if (max_r == 0 || max_r > SMB_STREAM_CHUNK_MAX) max_r = SMB_STREAM_CHUNK_MAX;
+
+    uint8_t *buf = (uint8_t *)malloc(size);
+    if (!buf) {
+        smb2_close(smb2, fh);
+        smb2_disconnect_share(smb2);
+        smb2_destroy_context(smb2);
+        return -1;
+    }
+
+    SmbReadCtx rctx = { smb2, fh, max_r };
+    ssize_t got = smb_pkg_pread_cb(&rctx, offset, buf, size);
+
+    smb2_close(smb2, fh);
+    smb2_disconnect_share(smb2);
+    smb2_destroy_context(smb2);
+
+    if (got <= 0) {
+        free(buf);
+        return -1;
+    }
+
+    *out_buf = buf;
+    *out_len = (size_t)got;
+    return 0;
+}
+
+static int send_all_fd(int fd, const uint8_t *buf, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = send(fd, buf + sent, len - sent, 0);
+        if (n > 0) {
+            sent += (size_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int smb_stream_range_to_fd(
+    const SmbShareConfig *cfg,
+    const char *rel_path,
+    uint64_t start,
+    uint64_t length,
+    int client_fd,
+    SmbProgressCb on_progress,
+    void *progress_ctx
+) {
+    if (!cfg || !rel_path || client_fd < 0) return -1;
+    if (length == 0) return 0;
+
+    char err[256];
+    struct smb2_context *smb2 = smb_connect(cfg, err, sizeof(err));
+    if (!smb2) {
+        printf("[smb-stream] Connect failed //%s/%s: %s\n", cfg->host, cfg->share, err);
+        return -1;
+    }
+
+    struct smb2fh *fh = smb2_open(smb2, rel_path, O_RDONLY);
+    if (!fh) {
+        printf("[smb-stream] Open failed '%s': %s\n", rel_path, smb2_get_error(smb2));
+        smb2_disconnect_share(smb2);
+        smb2_destroy_context(smb2);
+        return -1;
+    }
+
+    uint32_t chunk_sz = smb2_get_max_read_size(smb2);
+    if (chunk_sz == 0 || chunk_sz > SMB_STREAM_CHUNK_MAX) {
+        chunk_sz = SMB_STREAM_CHUNK_MAX;
+    }
+    if (chunk_sz < 65536) {
+        chunk_sz = 65536;
+    }
+
+    uint8_t *buf = (uint8_t *)malloc(chunk_sz);
+    if (!buf) {
+        smb2_close(smb2, fh);
+        smb2_disconnect_share(smb2);
+        smb2_destroy_context(smb2);
+        return -1;
+    }
+
+    uint64_t offset = start;
+    uint64_t remaining = length;
+    int status = 0;
+
+    while (remaining > 0) {
+        uint32_t want = (uint32_t)(remaining < (uint64_t)chunk_sz ? remaining : (uint64_t)chunk_sz);
+        int n = smb2_pread(smb2, fh, buf, want, offset);
+        if (n <= 0) {
+            status = -1;
+            break;
+        }
+        if (send_all_fd(client_fd, buf, (size_t)n) != 0) {
+            /* PS5 SceBgft frequently closes probe connections early — not fatal */
+            status = -2;
+            break;
+        }
+        offset += (uint64_t)n;
+        remaining -= (uint64_t)n;
+        if (on_progress) {
+            on_progress((uint64_t)n, progress_ctx);
+        }
+    }
+
+    free(buf);
+    smb2_close(smb2, fh);
+    smb2_disconnect_share(smb2);
+    smb2_destroy_context(smb2);
+    return status;
+}

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import struct
 import sys
 import tempfile
@@ -225,7 +226,7 @@ class LocaLeShopTests(unittest.TestCase):
         self.mock_ps5_thread = threading.Thread(target=self.mock_ps5.serve_forever, daemon=True)
         self.mock_ps5_thread.start()
 
-        # Start LocaLeShop server on ephemeral port
+        # Start LocaLeShop server on ephemeral port (with ephemeral UDP discovery port)
         cfg_path = Path(self.tmpdir.name) / "config.json"
         self.srv = create_server(
             host="127.0.0.1",
@@ -233,6 +234,7 @@ class LocaLeShopTests(unittest.TestCase):
             directories=[str(self.pkg_dir)],
             ps5_ip="127.0.0.1",
             config_path=cfg_path,
+            discovery_port=0,
         )
         self.srv.app_state.update_config({"daemon_port": self.mock_ps5_port})
         self.port = self.srv.server_port
@@ -347,6 +349,20 @@ class LocaLeShopTests(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertEqual(len(MockPS5DaemonHandler.received_open_ui), 1)
             self.assertIn("?tv=1", MockPS5DaemonHandler.received_open_ui[0]["url"])
+
+    def test_udp_lan_discovery_beacon(self) -> None:
+        self.assertIsNotNone(self.srv.discovery)
+        udp_port = self.srv.discovery.bound_port
+        self.assertGreater(udp_port, 0)
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(2.0)
+            sock.sendto(b"LOCALESHOP_DISCOVER_V1", ("127.0.0.1", udp_port))
+            raw, _addr = sock.recvfrom(2048)
+            info = json.loads(raw.decode("utf-8"))
+            self.assertEqual(info["service"], "localeshop-server")
+            self.assertEqual(info["port"], self.port)
+            self.assertEqual(info["pkg_count"], 2)
 
 
 if __name__ == "__main__":

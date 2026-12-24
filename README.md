@@ -1,42 +1,73 @@
 # LocaLeShop-PS5
 
-A self-hosted local-network eShop & HTTP `.pkg` stream-installer for jailbroken **PlayStation 5** consoles.
+An **all-in-one standalone eShop & `.pkg` stream-installer** for jailbroken **PlayStation 5** consoles — browse and stream-install PS5 & PS4 `.pkg` files directly from **SMB2/SMB3 network shares**, **USB drives / local storage**, or an **optional LocaLeShop LAN server** straight into the PS5's native **Downloads/Uploads** background queue.
 
-Browse your local PS5 & PS4 `.pkg` library right from the PS5's **Media** tab (or any PC/phone browser) and stream-install packages directly over LAN into the PS5's native **Downloads/Uploads** background queue — no USB drives and no duplicating multi-gigabyte packages onto internal storage.
+No PC software required. No USB copying. No duplicating multi-gigabyte packages onto internal storage.
 
 ---
 
 ## Features
 
-- **Zero-Dependency Server (`server/`)** — Pure Python 3 standard library (`ThreadingHTTPServer`). Runs on Linux, Windows, macOS, NAS boxes, Raspberry Pi, or Docker.
-- **Direct On-Disk PKG Parsing** — Reads metadata & artwork directly from both **PS5 (`\x7fFIH` / `\x7fLIH` + `param.json`)** and **PS4 (`\x7fCNT` + `param.sfo`)** `.pkg` files without extracting them (`icon0.png` thumbnails, `pic0.png`/`pic1.png` hero banners, Title ID, Version, Region, Category).
-- **HTTP/1.1 Range Streaming** — Full `HEAD`, `Accept-Ranges: bytes`, and `206 Partial Content` streaming with 1 MiB chunks and live transfer speed / progress telemetry.
-- **Native PS5 Background Installs (`libSceAppInstUtil`)** — Standalone PS5 payload (`localeshop-daemon.elf`) calls `sceAppInstUtilInstallByPackage` on a background thread, handing downloads directly to PS5's native **Downloads/Uploads** queue so you can close the browser or play games while packages install.
-- **Automatic PS5 Media-Tab Icon (`LCLS00001`)** — Pushing `localeshop-daemon.elf` automatically installs a **LocaLeShop** deeplink tile in your PS5's **Media** tab pointing directly to your server's 10-foot TV UI (`/?tv=1`).
-- **Console-Friendly WebKit UI** — PlayStation 5 dark-glass card interface optimized for PS5 WebKit compatibility, DualSense controller navigation (`D-Pad` / `Left Stick`, `Cross`, `Circle`, `L1`/`R1` tabs, `Triangle` rescan), and automatic TV mode.
-- **Flexible Backends** — Works with the included standalone `localeshop-daemon.elf` (port `12810`) or **etaHEN Direct Package Installer v2** (port `12800`).
+- **All-in-One Standalone PS5 Payload (`localeshop-daemon.elf`)** — Self-contained 613 KB PS5 binary with an embedded WebKit eShop UI, native C PKG parser, `libsmb2` SMB2/SMB3 client (with NTLMv2 + SMB3 signing/encryption), and a multi-threaded HTTP/1.1 `206 Partial Content` Range-streaming bridge on port `12810`.
+- **Direct SMB2/SMB3 Streaming (Zero Host Software)** — Point LocaLeShop at any Windows share, Samba NAS, TrueNAS, Synology, macOS share, or router USB share. Packages stream straight from SMB → RAM buffer → loopback HTTP → PS5 `libSceAppInstUtil` (`sceAppInstUtilInstallByPackage`).
+- **USB & Local PS5 Folders Included** — Automatically indexes `/mnt/usb0`, `/mnt/usb1`, and `/data/pkg` alongside your SMB shares.
+- **Instant Re-Opens via On-Disk Cache** — Caches parsed PKG metadata and `icon0.png` artwork under `/data/localeshop/cache/` (invalidated by file size & mtime) so large SMB libraries load instantaneously.
+- **Optional LAN Server Auto-Discovery (UDP `12811`)** — If you also run the optional zero-dependency Python server (`server/server.py`) on a PC/NAS (for Rest-Mode download persistence or non-SMB setups), the PS5 payload can auto-discover it on the LAN and aggregate its catalog directly into the PS5 UI — streaming those packages straight from the remote server's HTTP URL.
+- **Direct On-Disk / Over-SMB PKG Parsing** — Reads metadata & artwork directly from both **PS5 (`\x7fFIH` / `\x7fLIH` + `param.json`)** and **PS4 (`\x7fCNT` + `param.sfo`)** `.pkg` files without extracting or downloading the full file (`icon0.png` thumbnails, `pic0.png`/`pic1.png` hero banners, Title ID, Version, Region, Category).
+- **Automatic PS5 Media-Tab Icon (`LCLS00001`)** — Launching `localeshop-daemon.elf` or `localeshop-browser.elf` automatically registers a **LocaLeShop** deeplink tile in your PS5's **Media** tab pointing directly to `http://127.0.0.1:12810/?tv=1`.
+- **Manage from Phone, PC, or DualSense** — Open `http://<ps5-ip>:12810/` from any phone/PC browser to type SMB share paths & credentials comfortably, or browse right on your TV with DualSense navigation (`D-Pad` / `Left Stick`, `Cross`, `Circle`, `L1`/`R1` tabs, `Triangle` rescan).
 
 ---
 
 ## Architecture
 
+### Primary Mode: All-in-One Standalone PS5 Payload (No Server Needed)
 ```
-PC / Linux Server / NAS (server/)          PlayStation 5 (ps5-payload/)
-┌──────────────────────────────────┐       ┌──────────────────────────────────────┐
-│  LocaLeShop-PS5 Server (Python)  │       │  localeshop-daemon.elf (port 12810)  │
-│  • Parses PS5 FIH & PS4 CNT PKGs │ HTTP  │  • Installs Media-tab icon LCLS00001 │
-│  • Serves eShop WebKit UI (:8095)│◄─────►│  • Calls libSceAppInstUtil directly  │
-│  • HTTP/1.1 206 Range streaming  │  LAN  │    (sceAppInstUtilInstallByPackage)  │
-│  • 1-click ELF push (:9021)      │       │  • Native PS5 toast notifications    │
-└──────────────────────────────────┘       └──────────────────────────────────────┘
+Windows / Samba / NAS (SMB2/3)      PlayStation 5 (localeshop-daemon.elf :12810)
+┌─────────────────────────────┐     ┌────────────────────────────────────────────┐
+│ Plain shared folder         │SMB2 │ • libsmb2 client (browse + pread)          │
+│ with .pkg files             │◄───►│ • C PKG parser + /data/localeshop/cache    │
+│ (zero software installed)   │     │ • Embedded WebKit UI (:12810 & Media tile) │
+└─────────────────────────────┘     │ • Multi-threaded HTTP 206 Range bridge     │
+                                    └─────────────────────▲──────────────────────┘
+Optional LAN Server (:8095)                               │ http://127.0.0.1:12810/pkg/...
+┌─────────────────────────────┐                           ▼
+│ server/server.py (optional) │───UDP 12811 discover──► PS5 Native Downloads/Uploads
+│ Direct HTTP streaming       │   (Rest-Mode safe)      (libSceAppInstUtil)
+└─────────────────────────────┘
 ```
 
 ---
 
 ## Quick Start
 
-### Option 1: Linux / NAS (`systemd` Service — Recommended)
+### Standalone PS5 Mode (Recommended — Zero PC Software)
 
+1. Push `ps5-payload/build/localeshop-daemon.elf` (or `localeshop-browser.elf` to immediately open the UI) to your PS5's `elfldr` on TCP port `9021`:
+   ```bash
+   nc -q 1 <ps5-ip> 9021 < ps5-payload/build/localeshop-daemon.elf
+   ```
+2. A PS5 toast displays your console URL (`http://<ps5-ip>:12810/`) and adds the **LocaLeShop** icon (`LCLS00001`) to your PS5's **Media** tab.
+3. Open **LocaLeShop** on your PS5 Media tab — or open `http://<ps5-ip>:12810/` on your phone/PC — click **Settings**, add your SMB share(s) (click **Test Share** to verify), or click **Scan LAN Now** to link an optional LocaLeShop server, then click **Save & Rescan**.
+4. Pick any title and press **Queue Background Install on PS5**!
+
+### Automatic Updates via `pldmgr` (PS5 Payload Manager)
+
+Add this custom repository URL in **PS5 Payload Manager** (`Settings` → `Manage Sources` → `+ Add Source`):
+
+```
+https://raw.githubusercontent.com/PiccadillyBlue/LocaLeShop-PS5/main/pldmgr/payloads.json
+```
+
+`pldmgr` will automatically track new releases of `localeshop-daemon.elf` and `localeshop-browser.elf`, verify SHA-256 checksums, and let you update with one click.
+
+---
+
+### Optional PC / NAS Server Mode (`server/`)
+
+Running the optional Python server is useful if you want downloads to continue across PS5 Rest Mode or prefer serving local folders over HTTP instead of SMB. It automatically responds to UDP port `12811` discovery beacons from the PS5 payload.
+
+#### Linux / NAS (`systemd` Service)
 ```bash
 git clone https://github.com/PiccadillyBlue/LocaLeShop-PS5.git
 cd LocaLeShop-PS5
@@ -48,90 +79,60 @@ sudo ./deploy/install-service.sh
 ./deploy/install-service.sh --user
 ```
 
-Then open `http://<server-ip>:8095/` in your browser, click **Settings**, add your `.pkg` directory path(s) and PS5 IP address, and click **Save & Rescan**.
-
-### Option 2: Docker Compose
-
+#### Docker Compose
 ```bash
 # Edit docker-compose.yml to point /pkgs at your .pkg folder and set LOCALESHOP_PS5_IP
 docker compose up -d
 ```
 
-> Note: If you don't have compiled `.elf` files in `ps5-payload/build/` yet, build them first (see [Building the PS5 Payloads](#building-the-ps5-payloads)) or download them from Releases into `ps5-payload/build/`.
-
-### Option 3: Windows / macOS
-
+#### Windows / macOS
 ```powershell
 python server/server.py --dir "/path/to/pkgs" --ps5 192.168.1.50 --port 8095
 ```
 
-> **Windows Firewall:** Allow inbound TCP `8095` on your LAN network profile so the PS5 can connect back to your PC to stream `.pkg` files (otherwise the PS5 will return `0x80431068` / `SCE_HTTP_ERROR_TIMEOUT`):
+> **Windows Firewall:** Allow inbound TCP `8095` (HTTP streaming) and UDP `12811` (optional LAN discovery) on your LAN profile:
 > ```powershell
 > New-NetFirewallRule -DisplayName "LocaLeShop-PS5 (TCP 8095)" -Direction Inbound -Protocol TCP -LocalPort 8095 -Profile Private,Public -Action Allow
+> New-NetFirewallRule -DisplayName "LocaLeShop-PS5 Discovery (UDP 12811)" -Direction Inbound -Protocol UDP -LocalPort 12811 -Profile Private,Public -Action Allow
 > ```
-
----
-
-## PS5 Setup & Media-Tab Icon
-
-1. Make sure `ps5-payload-elfldr` is running on your PS5 (default TCP port `9021`).
-2. Place `localeshop-daemon.elf` (and optionally `localeshop-browser.elf`) in `ps5-payload/build/` — either from GitHub Releases or built from source below.
-3. Open the LocaLeShop Web UI (`http://<server-ip>:8095/`), configure your **PS5 IP Address** in **Settings**, and click **Push Payload**.
-4. The server automatically:
-   - Sends `localeshop-daemon.elf` to your PS5 (`:9021`).
-   - Saves your server's LAN URL into `/data/localeshop.cfg` on the PS5.
-   - Registers the **LocaLeShop** deeplink icon (`LCLS00001`) in your PS5's **Media** tab pointing to `http://<server-ip>:8095/?tv=1`.
-5. Open **LocaLeShop** from your PS5's **Media** tab anytime, select any title, and press **Queue Background Install on PS5**!
 
 ---
 
 ## Building the PS5 Payloads
 
-The PS5 payloads are **generic by default** — they read the server URL automatically from `/data/localeshop.cfg` (populated when you click **Push Payload**), so one build works on any LAN.
+`libsmb2` is vendored in `ps5-payload/third_party/libsmb2/` and compiled directly into a static archive with zero external dependencies.
 
 ### With Docker (Zero Local SDK Setup)
 ```bash
 cd ps5-payload
 docker build -t localeshop-ps5-builder .
-docker run --rm -v "$(pwd):/src" localeshop-ps5-builder
+docker run --rm -v "$(pwd)/..:/repo" -w /repo/ps5-payload localeshop-ps5-builder
 ```
 
 ### With Local [`ps5-payload-dev/sdk`](https://github.com/ps5-payload-dev/sdk)
 ```bash
 export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
-make -C ps5-payload
-
-# Optional: bake a fallback default server URL into the ELF
-make -C ps5-payload LOCALESHOP_URL=http://192.168.1.100:8095/
+make -C ps5-payload -j
 ```
 
 Outputs in `ps5-payload/build/`:
-- `localeshop-daemon.elf` — Background HTTP/JSON installer daemon (`:12810`) + Media-tab tile installer.
-- `localeshop-browser.elf` — One-shot console launcher (opens the PS5 Web Browser to LocaLeShop and starts the daemon if not already running).
+- `localeshop-daemon.elf` — All-in-one standalone PS5 eShop, multi-threaded SMB→HTTP Range bridge (`:12810`), LAN server discovery, `libSceAppInstUtil` installer, and Media-tab tile registrar.
+- `localeshop-browser.elf` — One-shot console launcher (starts the all-in-one daemon if not running and opens the PS5 Web Browser directly to LocaLeShop).
 - `localeshop-client.elf` — Minimal CLI/optional SDL2 catalog client.
-
----
-
-## Environment Variables & CLI Flags
-
-| CLI Flag | Environment Variable | Default | Description |
-|---|---|---|---|
-| `--host` | `LOCALESHOP_HOST` | `0.0.0.0` | Interface to bind |
-| `--port` | `LOCALESHOP_PORT` | `8095` | HTTP listen port |
-| `--dir` | `LOCALESHOP_DIRS` | `./pkgs` | Comma-separated (env) or repeatable (CLI) `.pkg` directories |
-| `--ps5` | `LOCALESHOP_PS5_IP` | *(empty)* | PS5 LAN IP address |
-| `--host-ip` | `LOCALESHOP_HOST_IP` | *(auto)* | Override advertised LAN IP sent to PS5 |
-| `--config` | `LOCALESHOP_CONFIG` | `server/config.json` | Path to persistent JSON config |
 
 ---
 
 ## Running Tests
 
+### Python Server & UDP Discovery Tests
 ```bash
 python3 tests/test_server.py
 ```
 
-The test suite generates synthetic PS4 (`\x7fCNT` + `PARAM.SFO` + `icon0.png`) and PS5 (`param.json`) packages, spins up the server + a mock PS5 daemon, and verifies binary parsing, catalog/icon APIs, HTTP `HEAD`/`206`/`416` Range streaming, and PS5 install/open-UI endpoints.
+### Native C Core Tests (PKG Parser, Config Persistence, Metadata/Icon Cache)
+```bash
+make -C ps5-payload test-host
+```
 
 ---
 
@@ -141,4 +142,4 @@ LocaLeShop-PS5 is a local network utility intended for installing your own backu
 
 ## License
 
-[GPL-3.0](LICENSE)
+[GPL-3.0](LICENSE) (includes vendored [`libsmb2`](ps5-payload/third_party/libsmb2/LICENCE-LGPL-2.1.txt) under LGPL-2.1)

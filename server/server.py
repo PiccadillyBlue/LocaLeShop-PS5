@@ -20,6 +20,7 @@ import json
 import mimetypes
 import os
 import re
+import socket
 import threading
 import time
 import urllib.parse
@@ -48,6 +49,8 @@ DEFAULT_BROWSER_ELF_PATH = BASE_DIR.parent / "ps5-payload" / "build" / "localesh
 
 STREAM_CHUNK_SIZE = 1024 * 1024  # 1 MiB streaming buffer for high-speed LAN transfers
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+DISCOVERY_PORT = 12811
+DISCOVERY_MAGIC = b"LOCALESHOP_DISCOVER_V1"
 
 
 @dataclass
@@ -168,6 +171,7 @@ class AppState:
     def get_config(self) -> Dict[str, Any]:
         with self.lock:
             cfg = dict(self.config)
+            cfg["mode"] = "server"
             cfg["detected_lan_ip"] = (
                 cfg.get("host_ip_override")
                 or detect_lan_ip(cfg.get("ps5_ip", ""))
@@ -465,6 +469,7 @@ class LocaLeShopHandler(BaseHTTPRequestHandler):
             self._send_json(
                 {
                     "ok": True,
+                    "mode": "server",
                     "count": len(items),
                     "last_scan": state.last_scan,
                     "server_url": f"http://{lan_ip}:{port}",
@@ -603,13 +608,101 @@ class LocaLeShopHandler(BaseHTTPRequestHandler):
         )
 
 
+class DiscoveryResponder:
+    """UDP LAN discovery responder so the standalone PS5 payload can auto-find this server."""
+
+    def __init__(self, app_state: AppState, http_port: int, udp_port: int = DISCOVERY_PORT) -> None:
+        self.app_state = app_state
+        self.http_port = http_port
+        self.udp_port = udp_port
+        self._stop = threading.Event()
+        self._sock: Optional[socket.socket] = None
+        self._thread: Optional[threading.Thread] = None
+        self.bound_port: int = 0
+
+    def start(self) -> bool:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("0.0.0.0", self.udp_port))
+            sock.settimeout(0.5)
+            self._sock = sock
+            self.bound_port = sock.getsockname()[1]
+        except OSError as exc:
+            print(f"[Discovery] UDP port {self.udp_port} unavailable ({exc}); LAN auto-discovery disabled")
+            return False
+
+        self._thread = threading.Thread(target=self._run, name="localeshop-discovery", daemon=True)
+        self._thread.start()
+        return True
+
+    def _run(self) -> None:
+        assert self._sock is not None
+        hostname = socket.gethostname()
+        while not self._stop.is_set():
+            try:
+                data, addr = self._sock.recvfrom(1024)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+            if not data or DISCOVERY_MAGIC not in data:
+                continue
+
+            cfg = self.app_state.get_config()
+            lan_ip = cfg.get("host_ip_override") or detect_lan_ip(addr[0])
+            with self.app_state.lock:
+                pkg_count = len(self.app_state.catalog)
+
+            reply = json.dumps(
+                {
+                    "service": "localeshop-server",
+                    "version": "2.0.0",
+                    "host": lan_ip,
+                    "port": self.http_port,
+                    "name": hostname,
+                    "pkg_count": pkg_count,
+                }
+            ).encode("utf-8")
+            try:
+                self._sock.sendto(reply, addr)
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._sock:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+
+
 class LocaLeShopServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address: Tuple[str, int], app_state: AppState) -> None:
+    def __init__(
+        self,
+        server_address: Tuple[str, int],
+        app_state: AppState,
+        discovery_port: Optional[int] = DISCOVERY_PORT,
+    ) -> None:
         self.app_state = app_state
+        self.discovery: Optional[DiscoveryResponder] = None
         super().__init__(server_address, LocaLeShopHandler)
+        if discovery_port is not None:
+            resp = DiscoveryResponder(app_state, self.server_port, udp_port=discovery_port)
+            if resp.start():
+                self.discovery = resp
+
+    def server_close(self) -> None:
+        if self.discovery:
+            self.discovery.stop()
+            self.discovery = None
+        super().server_close()
 
 
 def create_server(
@@ -618,6 +711,7 @@ def create_server(
     directories: Optional[List[str]] = None,
     ps5_ip: Optional[str] = None,
     config_path: Path = DEFAULT_CONFIG_PATH,
+    discovery_port: Optional[int] = DISCOVERY_PORT,
 ) -> LocaLeShopServer:
     state = AppState(config_path=config_path)
     updates: Dict[str, Any] = {}
@@ -628,7 +722,7 @@ def create_server(
     if updates:
         state.update_config(updates)
     state.rescan()
-    return LocaLeShopServer((host, port), state)
+    return LocaLeShopServer((host, port), state, discovery_port=discovery_port)
 
 
 def main() -> None:
