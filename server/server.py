@@ -42,7 +42,7 @@ from ps5_client import (
     trigger_pkg_install,
 )
 
-LOCALESHOP_VERSION = "2.1.0"
+LOCALESHOP_VERSION = "2.1.1"
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 DEFAULT_CONFIG_PATH = Path(os.environ.get("LOCALESHOP_CONFIG", str(BASE_DIR / "config.json")))
@@ -625,7 +625,7 @@ class LocaLeShopHandler(BaseHTTPRequestHandler):
         self._send_bytes(
             data,
             ctype or "application/octet-stream",
-            cache_control="no-cache",
+            cache_control="no-store, no-cache, must-revalidate, max-age=0",
         )
 
 

@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define LOCALESHOP_VERSION    "2.1.0"
+#define LOCALESHOP_VERSION    "2.1.1"
 
 #define CONTENTID_SIZE        0x30
 #define PLAYGOSCENARIOID_SIZE 3
@@ -74,7 +74,10 @@ void ps5_notify(const char *fmt, ...);
 int ps5_launch_browser(const char *url);
 
 /* Install/update the LocaLeShop deeplink icon in the PS5 Media tab (Title ID LCLS00001). */
-int ps5_install_media_tile(const char *fallback_url, int force_reinstall);
+int ps5_install_media_tile(const char *target_url, int force_reinstall);
+
+/* Read currently registered deeplinkUri from /user/appmeta/LCLS00001/param.json. */
+void ps5_get_media_tile_url(char *out_url, size_t out_sz);
 
 /* Load/save the LocaLeShop server base URL in /data/localeshop.cfg. */
 int localeshop_load_server_url(char *out_url, size_t out_sz, const char *fallback_url);

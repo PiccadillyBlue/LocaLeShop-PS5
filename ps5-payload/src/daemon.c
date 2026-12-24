@@ -232,6 +232,7 @@ static void send_http_bytes(
     int head_only
 ) {
     char header[768];
+    const char *cc = cache_control ? cache_control : "no-store, no-cache, must-revalidate, max-age=0";
     int hlen = snprintf(
         header,
         sizeof(header),
@@ -239,6 +240,8 @@ static void send_http_bytes(
         "Content-Type: %s\r\n"
         "Content-Length: %zu\r\n"
         "Cache-Control: %s\r\n"
+        "Pragma: no-cache\r\n"
+        "Expires: 0\r\n"
         "Access-Control-Allow-Origin: *\r\n"
         "Connection: close\r\n"
         "\r\n",
@@ -246,7 +249,7 @@ static void send_http_bytes(
         status_text,
         content_type,
         body_len,
-        cache_control ? cache_control : "no-store"
+        cc
     );
     if (hlen > 0) send_all(fd, header, (size_t)hlen);
     if (!head_only && body && body_len > 0) {
@@ -618,21 +621,24 @@ static void handle_client(int cfd, const char *client_ip) {
     /* ---- Embedded Web UI Static Routes ---- */
     if (is_get_or_head && (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0)) {
         size_t sz = (size_t)(localeshop_web_index_end - localeshop_web_index_data);
-        send_http_bytes(cfd, 200, "OK", "text/html; charset=utf-8", "no-cache",
+        send_http_bytes(cfd, 200, "OK", "text/html; charset=utf-8",
+                        "no-store, no-cache, must-revalidate, max-age=0",
                         localeshop_web_index_data, sz, is_head);
         free(buf);
         return;
     }
     if (is_get_or_head && strcmp(path, "/app.js") == 0) {
         size_t sz = (size_t)(localeshop_web_app_end - localeshop_web_app_data);
-        send_http_bytes(cfd, 200, "OK", "application/javascript; charset=utf-8", "no-cache",
+        send_http_bytes(cfd, 200, "OK", "application/javascript; charset=utf-8",
+                        "no-store, no-cache, must-revalidate, max-age=0",
                         localeshop_web_app_data, sz, is_head);
         free(buf);
         return;
     }
     if (is_get_or_head && strcmp(path, "/styles.css") == 0) {
         size_t sz = (size_t)(localeshop_web_styles_end - localeshop_web_styles_data);
-        send_http_bytes(cfd, 200, "OK", "text/css; charset=utf-8", "no-cache",
+        send_http_bytes(cfd, 200, "OK", "text/css; charset=utf-8",
+                        "no-store, no-cache, must-revalidate, max-age=0",
                         localeshop_web_styles_data, sz, is_head);
         free(buf);
         return;
@@ -859,16 +865,20 @@ static void handle_client(int cfd, const char *client_ip) {
 
     /* ---- v1.x Backwards-Compatible Daemon Control Endpoints ---- */
     if (is_get_or_head && strcmp(path, "/health") == 0) {
-        send_http_json(
-            cfd,
-            200,
-            "OK",
+        char tile_url[600], tile_esc[768], resp[1280];
+        ps5_get_media_tile_url(tile_url, sizeof(tile_url));
+        ls_json_escape(tile_url, tile_esc, sizeof(tile_esc));
+        snprintf(
+            resp,
+            sizeof(resp),
             "{\"ok\":true,\"service\":\"localeshop-ps5-daemon\","
             "\"api\":\"libSceAppInstUtil\",\"version\":\"" LOCALESHOP_VERSION "\","
             "\"mode\":\"all-in-one\",\"smb\":true,\"discovery\":true,"
-            "\"installed_check\":true,\"browser\":true,\"media_tile\":true,\"webui\":true}",
-            is_head
+            "\"installed_check\":true,\"browser\":true,\"media_tile\":true,"
+            "\"webui\":true,\"tile_url\":\"%s\"}",
+            tile_esc
         );
+        send_http_json(cfd, 200, "OK", resp, is_head);
         free(buf);
         return;
     }
@@ -1104,9 +1114,10 @@ int localeshop_daemon_run(void) {
     catalog_init("/data/localeshop", DAEMON_PORT);
     catalog_set_installed_checker(appinst_app_exists);
 
-    /* Ensure the LocaLeShop Media-tab tile (LCLS00001) is installed (defaults to standalone :12810) */
-    const char *tile_fallback = (LOCALESHOP_URL[0] != '\0') ? LOCALESHOP_URL : "http://127.0.0.1:12810/";
-    ps5_install_media_tile(tile_fallback, 0);
+    /* Ensure Media-tab tile (LCLS00001) points to standalone http://127.0.0.1:12810/?tv=1
+     * (automatically migrating stale v1.x external server URLs). */
+    const char *tile_target = (LOCALESHOP_URL[0] != '\0') ? LOCALESHOP_URL : "http://127.0.0.1:12810/";
+    ps5_install_media_tile(tile_target, 0);
 
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) {

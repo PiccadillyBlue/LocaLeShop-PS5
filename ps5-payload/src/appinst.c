@@ -58,6 +58,7 @@ extern int sceKernelSendNotificationRequest(
 /* Linked directly via ps5-payload-dev/sdk stub libraries */
 extern int sceAppInstUtilInitialize(void);
 extern int sceAppInstUtilAppExists(const char *titleId, int *exists);
+extern int sceAppInstUtilAppUnInstall(const char *titleId);
 extern int sceAppInstUtilAppInstallAll(void *opt);
 extern int sceAppInstUtilInstallByPackage(
     const MetaInfo *meta,
@@ -334,13 +335,37 @@ static int install_title_dir(const char *title_id, const char *dir) {
     return sceAppInstUtilAppInstallAll(NULL);
 }
 
-int ps5_install_media_tile(const char *fallback_url, int force_reinstall) {
+void ps5_get_media_tile_url(char *out_url, size_t out_sz) {
+    if (!out_url || out_sz == 0) return;
+    out_url[0] = '\0';
+    FILE *f = fopen(LOCALESHOP_TILE_META_DIR "/param.json", "rb");
+    if (!f) return;
+    char buf[1024];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+
+    const char *p = strstr(buf, "\"deeplinkUri\"");
+    if (!p) return;
+    p = strchr(p + 13, '"');
+    if (!p) return;
+    p++;
+    size_t i = 0;
+    while (*p && *p != '"' && i + 1 < out_sz) {
+        out_url[i++] = *p++;
+    }
+    out_url[i] = '\0';
+}
+
+int ps5_install_media_tile(const char *target_url, int force_reinstall) {
     static const char k_placeholder_eboot[] =
         "LocaLeShop-PS5 Media tab tile: opens the console browser via deeplinkUri\n";
     char base_url[512];
     char launch_url[600];
 
-    if (localeshop_load_server_url(base_url, sizeof(base_url), fallback_url) != 0) {
+    if (target_url && target_url[0]) {
+        snprintf(base_url, sizeof(base_url), "%s", target_url);
+    } else if (localeshop_load_server_url(base_url, sizeof(base_url), "") != 0) {
         snprintf(base_url, sizeof(base_url), "http://127.0.0.1:12810/");
     }
 
@@ -350,20 +375,14 @@ int ps5_install_media_tile(const char *fallback_url, int force_reinstall) {
         snprintf(launch_url, sizeof(launch_url), "%s?tv=1", base_url);
     }
 
-    /* Check if tile is already staged in both /system_ex/app and /user/appmeta with same URL */
-    if (!force_reinstall) {
+    /* Check if tile is already staged in both /system_ex/app and /user/appmeta with exact same URL */
+    char current_url[600];
+    ps5_get_media_tile_url(current_url, sizeof(current_url));
+    if (!force_reinstall && current_url[0] && strcmp(current_url, launch_url) == 0) {
         struct stat sysex_st;
-        FILE *existing = fopen(LOCALESHOP_TILE_META_DIR "/param.json", "rb");
-        if (existing) {
-            char cur_buf[1024];
-            size_t n = fread(cur_buf, 1, sizeof(cur_buf) - 1, existing);
-            cur_buf[n] = '\0';
-            fclose(existing);
-            if (strstr(cur_buf, launch_url) && strstr(cur_buf, "66048") &&
-                stat(LOCALESHOP_TILE_SYSEX_DIR "/eboot.bin", &sysex_st) == 0) {
-                printf("[media-tile] %s already installed for %s\n", LOCALESHOP_TILE_ID, launch_url);
-                return 0;
-            }
+        if (stat(LOCALESHOP_TILE_SYSEX_DIR "/eboot.bin", &sysex_st) == 0) {
+            printf("[media-tile] %s already installed for %s\n", LOCALESHOP_TILE_ID, launch_url);
+            return 0;
         }
     }
 
@@ -375,6 +394,14 @@ int ps5_install_media_tile(const char *fallback_url, int force_reinstall) {
         if (init_rc < 0) {
             return init_rc;
         }
+    }
+
+    /* If LCLS00001 is already registered in app.db with a different URL (e.g. old v1.x server),
+     * uninstall it first so PS5 app.db cleanly refreshes deeplinkUri! */
+    if (appinst_app_exists(LOCALESHOP_TILE_ID)) {
+        printf("[media-tile] Refreshing existing %s (was: '%s' -> now: '%s')\n",
+               LOCALESHOP_TILE_ID, current_url, launch_url);
+        sceAppInstUtilAppUnInstall(LOCALESHOP_TILE_ID);
     }
 
     /* applicationCategoryType 66048 (0x10200) registers a Media-tab deeplink Web App tile */
