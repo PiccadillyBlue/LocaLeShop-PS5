@@ -536,18 +536,63 @@ static int send_all_fd(int fd, const uint8_t *buf, size_t len) {
     return 0;
 }
 
-int smb_stream_range_to_fd(
+/* ---- Persistent SMB2 Handle Pool (eliminates per-Range-request reconnect overhead) ---- */
+#define SMB_POOL_SLOTS       4
+#define SMB_POOL_IDLE_MS     15000LL
+
+typedef struct {
+    int valid;
+    int in_use;
+    char share_id[64];
+    char rel_path[1024];
+    struct smb2_context *smb2;
+    struct smb2fh *fh;
+    uint32_t max_read;
+    int64_t last_used_ms;
+} SmbPoolEntry;
+
+static pthread_mutex_t g_pool_mtx = PTHREAD_MUTEX_INITIALIZER;
+static SmbPoolEntry g_pool[SMB_POOL_SLOTS];
+
+static void pool_close_entry(SmbPoolEntry *e) {
+    if (!e || !e->valid) return;
+    if (e->smb2) {
+        if (e->fh) smb2_close(e->smb2, e->fh);
+        smb2_disconnect_share(e->smb2);
+        smb2_destroy_context(e->smb2);
+    }
+    memset(e, 0, sizeof(*e));
+}
+
+static int pool_acquire(
     const SmbShareConfig *cfg,
     const char *rel_path,
-    uint64_t start,
-    uint64_t length,
-    int client_fd,
-    SmbProgressCb on_progress,
-    void *progress_ctx
+    struct smb2_context **out_smb2,
+    struct smb2fh **out_fh,
+    uint32_t *out_max_read
 ) {
-    if (!cfg || !rel_path || client_fd < 0) return -1;
-    if (length == 0) return 0;
+    int64_t now = ls_now_ms();
+    pthread_mutex_lock(&g_pool_mtx);
+    for (int i = 0; i < SMB_POOL_SLOTS; i++) {
+        SmbPoolEntry *e = &g_pool[i];
+        if (!e->valid || e->in_use) continue;
+        if ((now - e->last_used_ms) > SMB_POOL_IDLE_MS) {
+            pool_close_entry(e);
+            continue;
+        }
+        if (strcmp(e->share_id, cfg->id) == 0 && strcmp(e->rel_path, rel_path) == 0) {
+            e->in_use = 1;
+            e->last_used_ms = now;
+            *out_smb2 = e->smb2;
+            *out_fh = e->fh;
+            *out_max_read = e->max_read;
+            pthread_mutex_unlock(&g_pool_mtx);
+            return i;
+        }
+    }
+    pthread_mutex_unlock(&g_pool_mtx);
 
+    /* Cache miss — open a fresh SMB2 session + file handle */
     char err[256];
     struct smb2_context *smb2 = smb_connect(cfg, err, sizeof(err));
     if (!smb2) {
@@ -564,34 +609,116 @@ int smb_stream_range_to_fd(
     }
 
     uint32_t chunk_sz = smb2_get_max_read_size(smb2);
-    if (chunk_sz == 0 || chunk_sz > SMB_STREAM_CHUNK_MAX) {
-        chunk_sz = SMB_STREAM_CHUNK_MAX;
+    if (chunk_sz == 0 || chunk_sz > SMB_STREAM_CHUNK_MAX) chunk_sz = SMB_STREAM_CHUNK_MAX;
+    if (chunk_sz < 65536) chunk_sz = 65536;
+
+    /* Store into a free or oldest idle slot */
+    pthread_mutex_lock(&g_pool_mtx);
+    int slot = -1;
+    int64_t oldest = INT64_MAX;
+    for (int i = 0; i < SMB_POOL_SLOTS; i++) {
+        if (!g_pool[i].valid) {
+            slot = i;
+            break;
+        }
+        if (!g_pool[i].in_use && g_pool[i].last_used_ms < oldest) {
+            oldest = g_pool[i].last_used_ms;
+            slot = i;
+        }
     }
-    if (chunk_sz < 65536) {
-        chunk_sz = 65536;
+    if (slot >= 0) {
+        if (g_pool[slot].valid) pool_close_entry(&g_pool[slot]);
+        SmbPoolEntry *e = &g_pool[slot];
+        e->valid = 1;
+        e->in_use = 1;
+        snprintf(e->share_id, sizeof(e->share_id), "%s", cfg->id);
+        snprintf(e->rel_path, sizeof(e->rel_path), "%s", rel_path);
+        e->smb2 = smb2;
+        e->fh = fh;
+        e->max_read = chunk_sz;
+        e->last_used_ms = ls_now_ms();
+    }
+    pthread_mutex_unlock(&g_pool_mtx);
+
+    *out_smb2 = smb2;
+    *out_fh = fh;
+    *out_max_read = chunk_sz;
+    return slot; /* -1 means unpooled (caller closes on release) */
+}
+
+static void pool_release(int slot, struct smb2_context *smb2, struct smb2fh *fh, int healthy) {
+    if (slot >= 0 && slot < SMB_POOL_SLOTS) {
+        pthread_mutex_lock(&g_pool_mtx);
+        if (healthy && g_pool[slot].valid && g_pool[slot].smb2 == smb2) {
+            g_pool[slot].in_use = 0;
+            g_pool[slot].last_used_ms = ls_now_ms();
+        } else if (g_pool[slot].valid && g_pool[slot].smb2 == smb2) {
+            pool_close_entry(&g_pool[slot]);
+        }
+        pthread_mutex_unlock(&g_pool_mtx);
+        return;
+    }
+    /* Unpooled fallback */
+    if (smb2) {
+        if (fh) smb2_close(smb2, fh);
+        smb2_disconnect_share(smb2);
+        smb2_destroy_context(smb2);
+    }
+}
+
+int smb_stream_range_to_fd(
+    const SmbShareConfig *cfg,
+    const char *rel_path,
+    uint64_t start,
+    uint64_t length,
+    int client_fd,
+    SmbProgressCb on_progress,
+    void *progress_ctx
+) {
+    if (!cfg || !rel_path || client_fd < 0) return -1;
+    if (length == 0) return 0;
+
+    struct smb2_context *smb2 = NULL;
+    struct smb2fh *fh = NULL;
+    uint32_t chunk_sz = SMB_STREAM_CHUNK_MAX;
+    int slot = pool_acquire(cfg, rel_path, &smb2, &fh, &chunk_sz);
+    if (!smb2 || !fh) {
+        return -1;
     }
 
     uint8_t *buf = (uint8_t *)malloc(chunk_sz);
     if (!buf) {
-        smb2_close(smb2, fh);
-        smb2_disconnect_share(smb2);
-        smb2_destroy_context(smb2);
+        pool_release(slot, smb2, fh, 1);
         return -1;
     }
 
     uint64_t offset = start;
     uint64_t remaining = length;
     int status = 0;
+    int smb_healthy = 1;
+    int retried = 0;
 
     while (remaining > 0) {
         uint32_t want = (uint32_t)(remaining < (uint64_t)chunk_sz ? remaining : (uint64_t)chunk_sz);
         int n = smb2_pread(smb2, fh, buf, want, offset);
         if (n <= 0) {
+            /* If a cached handle went stale before we sent anything, transparently reconnect once */
+            if (!retried && offset == start && slot >= 0) {
+                retried = 1;
+                pool_release(slot, smb2, fh, 0);
+                smb2 = NULL;
+                fh = NULL;
+                slot = pool_acquire(cfg, rel_path, &smb2, &fh, &chunk_sz);
+                if (smb2 && fh) {
+                    continue;
+                }
+            }
+            smb_healthy = 0;
             status = -1;
             break;
         }
         if (send_all_fd(client_fd, buf, (size_t)n) != 0) {
-            /* PS5 SceBgft frequently closes probe connections early — not fatal */
+            /* PS5 SceBgft frequently closes probe connections early — SMB handle is still healthy */
             status = -2;
             break;
         }
@@ -603,8 +730,6 @@ int smb_stream_range_to_fd(
     }
 
     free(buf);
-    smb2_close(smb2, fh);
-    smb2_disconnect_share(smb2);
-    smb2_destroy_context(smb2);
+    pool_release(slot, smb2, fh, smb_healthy);
     return status;
 }

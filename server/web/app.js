@@ -174,6 +174,8 @@ function refreshPs5Status() {
             var hint =
               task.last_rc_hex === "0x80431068"
                 ? " (HTTP timeout — check firewall or network reachability)"
+                : task.last_rc_hex === "0x80B2116F"
+                ? " (PKG rejected by PS5 — make sure kstuff is loaded and unpaused)"
                 : "";
             showToast(
               "PS5 reported install error " + task.last_rc_hex + hint,

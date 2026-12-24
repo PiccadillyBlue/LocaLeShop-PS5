@@ -1221,8 +1221,11 @@ char *catalog_build_transfers_json(void) {
         sb_append(&sb, ",\"title\":"); sb_append_json_str(&sb, t->title);
         sb_append(&sb, ",\"filename\":"); sb_append_json_str(&sb, t->filename);
         sb_append(&sb, ",\"client_ip\":"); sb_append_json_str(&sb, t->source_label[0] ? t->source_label : t->client_ip);
-        sb_appendf(&sb, ",\"total_bytes\":%llu,\"bytes_sent\":%llu",
-                   (unsigned long long)t->total_bytes, (unsigned long long)t->bytes_sent);
+        sb_appendf(&sb, ",\"total_bytes\":%llu,\"range_start\":%llu,\"range_end\":%llu,\"bytes_sent\":%llu",
+                   (unsigned long long)t->total_bytes,
+                   (unsigned long long)t->range_start,
+                   (unsigned long long)t->range_end,
+                   (unsigned long long)t->bytes_sent);
         sb_append(&sb, ",\"bytes_sent_human\":"); sb_append_json_str(&sb, sent_human);
         sb_appendf(&sb, ",\"expected_bytes\":%llu,\"speed_mbps\":%.2f,\"progress_pct\":%.1f,\"done\":%s,\"updated_at\":%.3f}",
                    (unsigned long long)expected, speed_mbps, pct,

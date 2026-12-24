@@ -378,11 +378,12 @@ static void smb_progress_cb(uint64_t bytes_delta, void *ctx) {
     catalog_update_transfer(tid, bytes_delta);
 }
 
-static void handle_pkg_stream(int cfd, const char *client_ip, const char *pkg_id, const char *range_hdr, int head_only) {
+/* Returns 1 if connection can stay open for HTTP/1.1 keep-alive, 0 if caller should close. */
+static int handle_pkg_stream(int cfd, const char *client_ip, const char *pkg_id, const char *range_hdr, int head_only, int keep_alive) {
     PkgMeta pkg;
     if (catalog_find_pkg(pkg_id, &pkg) != 0 || pkg.source_type == PKG_SRC_REMOTE_SERVER) {
         send_http_json(cfd, 404, "Not Found", "{\"ok\":false,\"error\":\"PKG not found\"}", head_only);
-        return;
+        return 0;
     }
 
     uint64_t file_size = pkg.size_bytes;
@@ -390,7 +391,7 @@ static void handle_pkg_stream(int cfd, const char *client_ip, const char *pkg_id
         struct stat st;
         if (stat(pkg.local_path, &st) != 0 || !S_ISREG(st.st_mode)) {
             send_http_json(cfd, 404, "Not Found", "{\"ok\":false,\"error\":\"Local PKG file missing\"}", head_only);
-            return;
+            return 0;
         }
         file_size = (uint64_t)st.st_size;
     }
@@ -412,12 +413,15 @@ static void handle_pkg_stream(int cfd, const char *client_ip, const char *pkg_id
                 (unsigned long long)file_size
             );
             send_all(cfd, hdr, (size_t)hlen);
-            return;
+            return 0;
         }
         status_code = 206;
     }
 
     uint64_t content_length = (file_size > 0) ? (end - start + 1) : 0;
+    const char *conn_hdr = keep_alive
+        ? "Connection: keep-alive\r\nKeep-Alive: timeout=10, max=200\r\n"
+        : "Connection: close\r\n";
 
     char hdr[1024];
     int hlen;
@@ -428,15 +432,19 @@ static void handle_pkg_stream(int cfd, const char *client_ip, const char *pkg_id
             "HTTP/1.1 206 Partial Content\r\n"
             "Content-Type: application/octet-stream\r\n"
             "Accept-Ranges: bytes\r\n"
+            "ETag: \"%s-%llu\"\r\n"
             "Content-Length: %llu\r\n"
             "Content-Range: bytes %llu-%llu/%llu\r\n"
             "Content-Disposition: attachment; filename=\"%s\"\r\n"
-            "Connection: close\r\n\r\n",
+            "%s\r\n",
+            pkg.id,
+            (unsigned long long)file_size,
             (unsigned long long)content_length,
             (unsigned long long)start,
             (unsigned long long)end,
             (unsigned long long)file_size,
-            pkg.filename
+            pkg.filename,
+            conn_hdr
         );
     } else {
         hlen = snprintf(
@@ -445,20 +453,26 @@ static void handle_pkg_stream(int cfd, const char *client_ip, const char *pkg_id
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: application/octet-stream\r\n"
             "Accept-Ranges: bytes\r\n"
+            "ETag: \"%s-%llu\"\r\n"
             "Content-Length: %llu\r\n"
             "Content-Disposition: attachment; filename=\"%s\"\r\n"
-            "Connection: close\r\n\r\n",
+            "%s\r\n",
+            pkg.id,
+            (unsigned long long)file_size,
             (unsigned long long)content_length,
-            pkg.filename
+            pkg.filename,
+            conn_hdr
         );
     }
-    send_all(cfd, hdr, (size_t)hlen);
-
-    if (head_only || content_length == 0) {
-        return;
+    if (send_all(cfd, hdr, (size_t)hlen) != 0) {
+        return 0;
     }
 
-    /* Disable send timeout or give generous timeout for large multi-GB streams */
+    if (head_only || content_length == 0) {
+        return keep_alive;
+    }
+
+    /* Generous send timeout for large multi-GB streams */
     struct timeval stv;
     stv.tv_sec = 60;
     stv.tv_usec = 0;
@@ -467,18 +481,20 @@ static void handle_pkg_stream(int cfd, const char *client_ip, const char *pkg_id
     char tid[32];
     catalog_start_transfer(&pkg, client_ip, start, end, tid);
 
+    int stream_ok = 0;
     if (pkg.source_type == PKG_SRC_SMB) {
         SmbShareConfig sh;
         if (catalog_find_share(pkg.share_id, &sh) == 0) {
-            smb_stream_range_to_fd(
-                &sh,
-                pkg.smb_rel_path,
-                start,
-                content_length,
-                cfd,
-                smb_progress_cb,
-                tid
-            );
+            if (smb_stream_range_to_fd(
+                    &sh,
+                    pkg.smb_rel_path,
+                    start,
+                    content_length,
+                    cfd,
+                    smb_progress_cb,
+                    tid) == 0) {
+                stream_ok = 1;
+            }
         }
     } else if (pkg.source_type == PKG_SRC_LOCAL) {
         int fd = open(pkg.local_path, O_RDONLY);
@@ -496,6 +512,7 @@ static void handle_pkg_stream(int cfd, const char *client_ip, const char *pkg_id
                     rem -= (uint64_t)n;
                     catalog_update_transfer(tid, (uint64_t)n);
                 }
+                if (rem == 0) stream_ok = 1;
                 free(buf);
             }
             close(fd);
@@ -503,6 +520,7 @@ static void handle_pkg_stream(int cfd, const char *client_ip, const char *pkg_id
     }
 
     catalog_finish_transfer(tid);
+    return (keep_alive && stream_ok) ? 1 : 0;
 }
 
 /* ---- Artwork Serving (Icon & Banner) ---- */
@@ -566,109 +584,121 @@ static void handle_artwork(int cfd, const char *pkg_id, int is_banner, int head_
     free(blob);
 }
 
-/* ---- Main Request Dispatcher ---- */
+/* ---- Main Request Dispatcher (supports HTTP/1.1 Keep-Alive on /pkg/ streams) ---- */
 static void handle_client(int cfd, const char *client_ip) {
     char *buf = (char *)malloc(REQ_BUF_SIZE);
     if (!buf) return;
 
-    ssize_t n = recv_full_http_request(cfd, buf, REQ_BUF_SIZE);
-    if (n <= 0) {
-        free(buf);
-        return;
-    }
+    for (int req_num = 0; req_num < 200; req_num++) {
+        ssize_t n = recv_full_http_request(cfd, buf, REQ_BUF_SIZE);
+        if (n <= 0) {
+            free(buf);
+            return;
+        }
 
-    char method[16] = {0};
-    char raw_target[512] = {0};
-    if (sscanf(buf, "%15s %511s", method, raw_target) != 2) {
-        send_http_json(cfd, 400, "Bad Request", "{\"ok\":false,\"error\":\"Malformed HTTP request\"}", 0);
-        free(buf);
-        return;
-    }
+        char method[16] = {0};
+        char raw_target[512] = {0};
+        char http_ver[16] = {0};
+        if (sscanf(buf, "%15s %511s %15s", method, raw_target, http_ver) < 2) {
+            send_http_json(cfd, 400, "Bad Request", "{\"ok\":false,\"error\":\"Malformed HTTP request\"}", 0);
+            free(buf);
+            return;
+        }
 
-    /* Strip query string from path */
-    char path[512];
-    snprintf(path, sizeof(path), "%s", raw_target);
-    char *qmark = strchr(path, '?');
-    if (qmark) *qmark = '\0';
+        /* Strip query string from path */
+        char path[512];
+        snprintf(path, sizeof(path), "%s", raw_target);
+        char *qmark = strchr(path, '?');
+        if (qmark) *qmark = '\0';
 
-    int is_head = (strcmp(method, "HEAD") == 0);
-    int is_get_or_head = (strcmp(method, "GET") == 0 || is_head);
-    int is_post = (strcmp(method, "POST") == 0);
+        int is_head = (strcmp(method, "HEAD") == 0);
+        int is_get_or_head = (strcmp(method, "GET") == 0 || is_head);
+        int is_post = (strcmp(method, "POST") == 0);
 
-    const char *hdr_end = strstr(buf, "\r\n\r\n");
-    const char *body = hdr_end ? hdr_end + 4 : "";
+        const char *hdr_end = strstr(buf, "\r\n\r\n");
+        const char *body = hdr_end ? hdr_end + 4 : "";
 
-    char host_hdr[256] = {0};
-    char range_hdr[256] = {0};
-    if (hdr_end) {
-        get_http_header(buf, hdr_end, "Host", host_hdr, sizeof(host_hdr));
-        get_http_header(buf, hdr_end, "Range", range_hdr, sizeof(range_hdr));
-    }
+        char host_hdr[256] = {0};
+        char range_hdr[256] = {0};
+        char conn_hdr[64] = {0};
+        if (hdr_end) {
+            get_http_header(buf, hdr_end, "Host", host_hdr, sizeof(host_hdr));
+            get_http_header(buf, hdr_end, "Range", range_hdr, sizeof(range_hdr));
+            get_http_header(buf, hdr_end, "Connection", conn_hdr, sizeof(conn_hdr));
+        }
 
-    if (strcmp(method, "OPTIONS") == 0) {
-        const char *opt =
-            "HTTP/1.1 204 No Content\r\n"
-            "Access-Control-Allow-Origin: *\r\n"
-            "Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: Content-Type, Range\r\n"
-            "Content-Length: 0\r\n"
-            "Connection: close\r\n\r\n";
-        send_all(cfd, opt, strlen(opt));
-        free(buf);
-        return;
-    }
+        int wants_keepalive = (strncmp(http_ver, "HTTP/1.1", 8) == 0);
+        if (conn_hdr[0]) {
+            if (strcasestr_local(conn_hdr, "close")) wants_keepalive = 0;
+            else if (strcasestr_local(conn_hdr, "keep-alive")) wants_keepalive = 1;
+        }
 
-    /* ---- Embedded Web UI Static Routes ---- */
-    if (is_get_or_head && (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0)) {
-        size_t sz = (size_t)(localeshop_web_index_end - localeshop_web_index_data);
-        send_http_bytes(cfd, 200, "OK", "text/html; charset=utf-8",
-                        "no-store, no-cache, must-revalidate, max-age=0",
-                        localeshop_web_index_data, sz, is_head);
-        free(buf);
-        return;
-    }
-    if (is_get_or_head && strcmp(path, "/app.js") == 0) {
-        size_t sz = (size_t)(localeshop_web_app_end - localeshop_web_app_data);
-        send_http_bytes(cfd, 200, "OK", "application/javascript; charset=utf-8",
-                        "no-store, no-cache, must-revalidate, max-age=0",
-                        localeshop_web_app_data, sz, is_head);
-        free(buf);
-        return;
-    }
-    if (is_get_or_head && strcmp(path, "/styles.css") == 0) {
-        size_t sz = (size_t)(localeshop_web_styles_end - localeshop_web_styles_data);
-        send_http_bytes(cfd, 200, "OK", "text/css; charset=utf-8",
-                        "no-store, no-cache, must-revalidate, max-age=0",
-                        localeshop_web_styles_data, sz, is_head);
-        free(buf);
-        return;
-    }
+        /* Fast-path: Raw PKG Streaming (Local/USB + SMB2/3 HTTP 206 Range Bridge) */
+        if (is_get_or_head && strncmp(path, "/pkg/", 5) == 0) {
+            char pkg_id[64] = {0};
+            const char *p = path + 5;
+            const char *sl = strchr(p, '/');
+            size_t idlen = sl ? (size_t)(sl - p) : strlen(p);
+            if (idlen >= sizeof(pkg_id)) idlen = sizeof(pkg_id) - 1;
+            memcpy(pkg_id, p, idlen);
+            pkg_id[idlen] = '\0';
+            if (handle_pkg_stream(cfd, client_ip, pkg_id, range_hdr, is_head, wants_keepalive)) {
+                continue; /* Reuse TCP socket for next PS5 SceAppInstUtil Range probe */
+            }
+            free(buf);
+            return;
+        }
 
-    /* ---- Raw PKG Streaming (Local/USB + SMB2/3 HTTP 206 Range Bridge) ---- */
-    if (is_get_or_head && strncmp(path, "/pkg/", 5) == 0) {
-        char pkg_id[64] = {0};
-        const char *p = path + 5;
-        const char *sl = strchr(p, '/');
-        size_t idlen = sl ? (size_t)(sl - p) : strlen(p);
-        if (idlen >= sizeof(pkg_id)) idlen = sizeof(pkg_id) - 1;
-        memcpy(pkg_id, p, idlen);
-        pkg_id[idlen] = '\0';
-        handle_pkg_stream(cfd, client_ip, pkg_id, range_hdr, is_head);
-        free(buf);
-        return;
-    }
+        if (strcmp(method, "OPTIONS") == 0) {
+            const char *opt =
+                "HTTP/1.1 204 No Content\r\n"
+                "Access-Control-Allow-Origin: *\r\n"
+                "Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\r\n"
+                "Access-Control-Allow-Headers: Content-Type, Range\r\n"
+                "Content-Length: 0\r\n"
+                "Connection: close\r\n\r\n";
+            send_all(cfd, opt, strlen(opt));
+            free(buf);
+            return;
+        }
 
-    /* ---- Artwork Routes ---- */
-    if (is_get_or_head && strncmp(path, "/api/icon/", 10) == 0) {
-        handle_artwork(cfd, path + 10, 0, is_head);
-        free(buf);
-        return;
-    }
-    if (is_get_or_head && strncmp(path, "/api/banner/", 12) == 0) {
-        handle_artwork(cfd, path + 12, 1, is_head);
-        free(buf);
-        return;
-    }
+        /* ---- Embedded Web UI Static Routes ---- */
+        if (is_get_or_head && (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0)) {
+            size_t sz = (size_t)(localeshop_web_index_end - localeshop_web_index_data);
+            send_http_bytes(cfd, 200, "OK", "text/html; charset=utf-8",
+                            "no-store, no-cache, must-revalidate, max-age=0",
+                            localeshop_web_index_data, sz, is_head);
+            free(buf);
+            return;
+        }
+        if (is_get_or_head && strcmp(path, "/app.js") == 0) {
+            size_t sz = (size_t)(localeshop_web_app_end - localeshop_web_app_data);
+            send_http_bytes(cfd, 200, "OK", "application/javascript; charset=utf-8",
+                            "no-store, no-cache, must-revalidate, max-age=0",
+                            localeshop_web_app_data, sz, is_head);
+            free(buf);
+            return;
+        }
+        if (is_get_or_head && strcmp(path, "/styles.css") == 0) {
+            size_t sz = (size_t)(localeshop_web_styles_end - localeshop_web_styles_data);
+            send_http_bytes(cfd, 200, "OK", "text/css; charset=utf-8",
+                            "no-store, no-cache, must-revalidate, max-age=0",
+                            localeshop_web_styles_data, sz, is_head);
+            free(buf);
+            return;
+        }
+
+        /* ---- Artwork Routes ---- */
+        if (is_get_or_head && strncmp(path, "/api/icon/", 10) == 0) {
+            handle_artwork(cfd, path + 10, 0, is_head);
+            free(buf);
+            return;
+        }
+        if (is_get_or_head && strncmp(path, "/api/banner/", 12) == 0) {
+            handle_artwork(cfd, path + 12, 1, is_head);
+            free(buf);
+            return;
+        }
 
     /* ---- Standalone eShop API Routes ---- */
     if (is_get_or_head && strcmp(path, "/api/catalog") == 0) {
@@ -1041,6 +1071,9 @@ static void handle_client(int cfd, const char *client_ip) {
     }
 
     send_http_json(cfd, 404, "Not Found", "{\"ok\":false,\"error\":\"Unknown route\"}", is_head);
+    free(buf);
+    return;
+    }
     free(buf);
 }
 
