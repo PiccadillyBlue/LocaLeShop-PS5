@@ -865,11 +865,11 @@ static void handle_client(int cfd, const char *client_ip) {
                 snprintf(icon_url, sizeof(icon_url), "%s", pkg.remote_icon_url);
             }
         } else {
-            /* Stream via this PS5 daemon's built-in HTTP/1.1 Range <-> SMB/Local bridge */
-            char base[256], enc_name[768];
+            /* Stream via this PS5 daemon's built-in HTTP/1.1 Range <-> SMB/Local bridge.
+             * Keep URI short (< 127 bytes, a PS5 MetaInfo.uri limit) using /pkg/<id>/pkg.pkg! */
+            char base[256];
             catalog_get_stream_base_url(base, sizeof(base));
-            ls_url_encode(pkg.filename, enc_name, sizeof(enc_name));
-            snprintf(pkg_url, sizeof(pkg_url), "%s/pkg/%s/%s", base, pkg.id, enc_name);
+            snprintf(pkg_url, sizeof(pkg_url), "%s/pkg/%s/pkg.pkg", base, pkg.id);
             if (pkg.has_icon) {
                 snprintf(icon_url, sizeof(icon_url), "%s/api/icon/%s", base, pkg.id);
             }

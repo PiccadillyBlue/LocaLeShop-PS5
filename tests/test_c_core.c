@@ -241,7 +241,7 @@ int main(void) {
     char *cat_json = catalog_build_catalog_json("127.0.0.1:12810");
     assert(cat_json != NULL);
     assert(strstr(cat_json, "\"mode\":\"ps5-standalone\"") != NULL);
-    assert(strstr(cat_json, "\"version\":\"2.2.2\"") != NULL);
+    assert(strstr(cat_json, "\"version\":\"2.2.3\"") != NULL);
     assert(strstr(cat_json, "\"installed_known\":true") != NULL);
     assert(strstr(cat_json, "\"installed\":true") != NULL);
     assert(strstr(cat_json, "\"installed\":false") != NULL);

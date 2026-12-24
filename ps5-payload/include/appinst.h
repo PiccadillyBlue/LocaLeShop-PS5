@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define LOCALESHOP_VERSION    "2.2.2"
+#define LOCALESHOP_VERSION    "2.2.3"
 
 #define CONTENTID_SIZE        0x30
 #define PLAYGOSCENARIOID_SIZE 3
@@ -20,14 +20,18 @@ typedef char content_id_t[CONTENTID_SIZE];
 typedef char playgo_scenario_id_t[PLAYGOSCENARIOID_SIZE];
 typedef char language_t[LANGUAGE_SIZE];
 
-/* PS5 libSceAppInstUtil.sprx MetaInfo parameter struct */
+/* PS5 libSceAppInstUtil.sprx MetaInfo parameter struct.
+ * NOTE: On modern PS5 firmwares (incl. 10.x+), MetaInfo is >= 0x70 bytes; passing only
+ * the first 6 pointers (0x30 bytes) lets libSceAppInstUtil read trailing stack garbage
+ * (e.g. patch/slot flags) and reject installs with 0x80B2116F! Always zero-pad past 0x70. */
 typedef struct {
-    const char *uri;                 /* e.g. "http://192.168.1.10:8095/pkg/<id>/game.pkg" */
+    const char *uri;                 /* Must be <= 127 bytes (e.g. "http://127.0.0.1:12810/pkg/<id>/pkg.pkg") */
     const char *ex_uri;              /* Extended URI (usually "") */
     const char *playgo_scenario_id;  /* PlayGo scenario ID (usually "") */
     const char *content_id;          /* Optional content ID ("" lets PS5 parse from PKG) */
     const char *content_name;        /* Display title shown in PS5 Downloads/Notifications */
     const char *icon_url;            /* Optional HTTP PNG icon URL */
+    unsigned char reserved[0x90];    /* Zero-initialized trailing fields (covers >= 0x70 byte MetaInfo) */
 } MetaInfo;
 
 /* PS5 libSceAppInstUtil.sprx output struct */
@@ -35,6 +39,7 @@ typedef struct {
     content_id_t content_id;
     int32_t content_type;
     int32_t content_platform;
+    unsigned char reserved[64];
 } SceAppInstallPkgInfo;
 
 /* PS5 libSceAppInstUtil.sprx PlayGo configuration struct */
