@@ -60,6 +60,18 @@ body {
   gap: 14px;
 }
 
+.brand-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 4px 14px rgba(0, 149, 255, 0.42));
+}
+
+body.tv-mode .brand-logo svg {
+  width: 48px;
+  height: 48px;
+}
+
 .brand h1 {
   font-size: 1.35rem;
   font-weight: 700;
